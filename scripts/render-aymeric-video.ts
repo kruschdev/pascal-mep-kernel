@@ -247,7 +247,7 @@ function outroCardHtml() {
       </div>
     </div>
     <div class="metrics">
-      <div class="m"><div class="v">581 / 581</div><div class="k">Deterministic Unit Tests</div></div>
+      <div class="m"><div class="v">582 / 582</div><div class="k">Deterministic Unit Tests</div></div>
       <div class="m"><div class="v">145 / 246</div><div class="k">Real Pascal Houses 0/0/0/0</div></div>
       <div class="m"><div class="v">0 / 0 / 0 / 0</div><div class="k">Aymeric House Errors</div></div>
       <div class="m"><div class="v">0 Crashes</div><div class="k">0 NaN · 25/25 Purity Gates</div></div>
@@ -328,7 +328,7 @@ function socialPreviewHtml(bgFinishedUri: string, bgCutawayUri: string) {
       <p>Shared Spatial Anatomy, Legal-Cavity Router & Declarative Rules (IRC · IPC · IMC · NEC)</p>
     </div>
     <div class="pills">
-      <div class="pill">581/581 Tests</div>
+      <div class="pill">582/582 Tests</div>
       <div class="pill">145/246 Clean</div>
       <div class="pill">MIT · Zero-Dep</div>
     </div>
@@ -418,7 +418,7 @@ await withBrowser(
         pill: 'Layer 4 · Priority #4',
         pillColor: '#f472b6',
         title: '+ Electrical Rough-In (NEC)',
-        subtitle: 'MDP-1 + SP-2 panels, 203 devices & color-coded runs weaving around all trades & 30 opening prisms',
+        subtitle: 'MDP-1 + SP-2 panels, 195 devices & color-coded runs weaving around all trades, courtyard & 30 openings',
         stats: ['0/0/0/0 Errors', '0 Glass Cuts'],
       },
       {
@@ -427,7 +427,7 @@ await withBrowser(
         pillColor: '#a78bfa',
         title: 'Inside the Ground-Floor Mechanical & Living Spaces',
         subtitle: 'Every pipe, duct, and circuit stays inside real wall chases, plenums, and legal cavities',
-        stats: ['1,428 Coordinated Nodes'],
+        stats: ['1,412 Coordinated Nodes'],
       },
       {
         file: 'ov-orbit.png',

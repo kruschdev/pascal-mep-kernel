@@ -25,7 +25,7 @@ Ready-to-share narrated cutaway video, looping GIF preview, OpenGraph hero banne
   - **Layer 1 (Spatial Anatomy)**: Shared `compileBuildingAnatomy`, unified roof shells, exact rotated 3D opening prisms, concave footprints, and `TradeOccupancyGrid` across all four trades.
   - **Layer 2 (Legal-Cavity Router)**: Shortest-path routing in priority order (`Plumbing -> HVAC -> Electrical`) strictly along legal stud bays, overhead plenums, attics, and under-slab/crawlspace trenches.
   - **Layer 3 (Declarative Code Rules)**: Single-source IRC, IPC, IMC, and NEC rule tables read identically by both generators and auditors (zero placement/audit drift).
-- **Verification**: `581 / 581` unit tests (`144,146` assertions, `0` failures), `25 / 25` purity and entry-boundary gates, audited across `246` real public Pascal buildings (`145 / 246` completely `0/0/0/0` clean across all four trades, `PLB 245/246`, `HVC 222/246`, `ELC 198/246`, `STR 167/246`, `0` crashes, `0` NaN, `0` scheme leaks), and `0 / 0 / 0 / 0` errors on Aymeric House (`1,428` coordinated nodes).
+- **Verification**: `582 / 582` unit tests (`144,155` assertions, `0` failures), `25 / 25` purity and entry-boundary gates, audited across `246` real public Pascal buildings (`145 / 246` completely `0/0/0/0` clean across all four trades, `PLB 245/246`, `HVC 222/246`, `ELC 198/246`, `STR 167/246`, `0` crashes, `0` NaN, `0` scheme leaks), and `0 / 0 / 0 / 0` errors on Aymeric House (`1,412` coordinated nodes).
 
 ## Ready-to-Post Copy
 
@@ -49,9 +49,9 @@ Earlier, each plugin carried its own roof-surface math, wall-opening extraction,
 - **Layer 2 (Legal-Cavity Routing)**: Plumbing, HVAC, and Electrical route in trade-priority order (`Structural #1 -> Plumbing #2 -> HVAC #3 -> Electrical #4`) through legal stud bays, plenums, attics, and under-slab/crawlspace trenches while reserving occupied paths as each trade commits.
 - **Layer 3 (Single-Source Declarative Code Rules)**: Compact typed IRC, IPC, IMC, and NEC rule tables drive both auto-population and post-hoc compliance auditing from the same thresholds.
 
-On **Aymeric House** (two stories, 21 zones, U-shaped courtyard with pool and central flat roof), one pass stamps 1,428 coordinated nodes with `0` Structural errors, `0` Plumbing errors, `0` HVAC errors (automatic West 4-Ton + East 2-Ton dual-wing split with zero courtyard ducts), and `0` Electrical errors (zero wires crossing any of the 30 door and window openings).
+On **Aymeric House** (two stories, 21 zones, U-shaped courtyard with pool and central flat roof), one pass stamps 1,412 coordinated nodes with `0` Structural errors, `0` Plumbing errors, `0` HVAC errors (automatic West 4-Ton + East 2-Ton dual-wing split with zero courtyard ducts), and `0` Electrical errors (zero wires crossing the open Lanai courtyard or any of the 30 door and window openings).
 
-Across the 246 real public Pascal buildings I use as a regression corpus, the refactored stack hits `581/581` unit tests (`144,146` assertions), `25/25` framework/boundary purity gates, `0` crashes, `0` NaN geometry outputs, and `145/246` buildings completely `0/0/0/0` clean across all four trades (`13/17` official Pascal scenes clean, with `17/17` Plumbing and `17/17` Electrical zero-error).
+Across the 246 real public Pascal buildings I use as a regression corpus, the refactored stack hits `582/582` unit tests (`144,155` assertions), `25/25` framework/boundary purity gates, `0` crashes, `0` NaN geometry outputs, and `145/246` buildings completely `0/0/0/0` clean across all four trades (`13/17` official Pascal scenes clean, with `17/17` Plumbing and `17/17` Electrical zero-error).
 
 > Drafting and engineering aid, not stamped engineering. Always verify structural sizing, mechanical loads, plumbing layouts, electrical calculations, and local AHJ amendments with a licensed engineer or inspector before construction.
 
@@ -68,9 +68,9 @@ Attach `assets/aymeric-house-4trade-cutaway.mp4`:
 
 I took Aymeric's two-story courtyard house in Pascal Editor, peeled away the stucco and roof shingles into Framing X-Ray, and layered all four building trades inside it: Structural (IRC), Plumbing (IPC), Dual-Wing HVAC (IMC), and Electrical (NEC).
 
-Under the hood, I extracted a single zero-dependency spatial and declarative constraint kernel (`@kruschdev/pascal-mep-kernel`) so every trade shares the exact same roof planes, 3D window and door opening prisms, concave footprints, and legal routing cavities. On Aymeric House that gives 1,428 coordinated nodes with zero errors across all four trades, zero ducts spanning the courtyard, and zero wires cutting glass.
+Under the hood, I extracted a single zero-dependency spatial and declarative constraint kernel (`@kruschdev/pascal-mep-kernel`) so every trade shares the exact same roof planes, 3D window and door opening prisms, concave footprints, and legal routing cavities. On Aymeric House that gives 1,412 coordinated nodes with zero errors across all four trades, zero ducts or cables spanning the courtyard, and zero wires cutting glass.
 
-Everything is MIT open source, tested with 581 unit tests and audited across 246 real public Pascal buildings with zero crashes.
+Everything is MIT open source, tested with 582 unit tests and audited across 246 real public Pascal buildings with zero crashes.
 
 ### Pascal Discord (`https://discord.gg/XRKsDcpqgS`)
 
@@ -78,7 +78,7 @@ Attach `assets/aymeric-house-4trade-cutaway.mp4` or `assets/aymeric-house-4trade
 
 Hey everyone! I just finished refactoring all four of my MIT Pascal MEP plugins (Structural, Plumbing, HVAC, Electrical) onto a shared zero-dependency spatial and legal-cavity kernel (`@kruschdev/pascal-mep-kernel`) and recorded a cutaway walkthrough on Aymeric House showing the full finished building peeling open layer by layer.
 
-All four trades coordinate in priority order (`Structural -> Plumbing -> HVAC -> Electrical`) with zero errors on Aymeric House (1,428 nodes, automatic West 4-Ton + East 2-Ton dual-wing HVAC, zero wires cutting courtyard windows) and `0` crashes across 246 real public Pascal buildings (`581/581` unit tests). Would love feedback if anyone wants to try the cutaway or stress-test it on a multi-story house!
+All four trades coordinate in priority order (`Structural -> Plumbing -> HVAC -> Electrical`) with zero errors on Aymeric House (1,412 nodes, automatic West 4-Ton + East 2-Ton dual-wing HVAC, zero ducts or wires crossing the courtyard) and `0` crashes across 246 real public Pascal buildings (`582/582` unit tests). Would love feedback if anyone wants to try the cutaway or stress-test it on a multi-story house!
 
 ### OSArch Community (`https://community.osarch.org`)
 
@@ -94,4 +94,4 @@ Instead of letting each MEP plugin duplicate roof-surface math, wall-opening cut
 - **Legal-Cavity Routing Graph**: Compiles stud bays, overhead plenums, attics, and under-slab/crawlspace trenches into a constrained shortest-path graph (supporting orthogonal wall chases, gravity drain slope, non-descending vents, cumulative bend caps, and priority trade reservation).
 - **Single-Source Declarative Rules**: Typed IRC, IPC, IMC, and NEC constraint records evaluated identically at placement time and during post-hoc compliance audit so generator and auditor thresholds cannot diverge.
 
-The attached video runs the full four-trade pipeline live on Aymeric House (a two-story courtyard house in Pascal Editor), cutting away from the finished exterior into Framing X-Ray and layering Structural, Plumbing, Dual-Wing HVAC, and Electrical to 1,428 coordinated nodes with zero audit errors. Across 246 real public Pascal buildings, the suite runs with zero crashes, zero NaN geometry, and 581 passing deterministic unit tests.
+The attached video runs the full four-trade pipeline live on Aymeric House (a two-story courtyard house in Pascal Editor), cutting away from the finished exterior into Framing X-Ray and layering Structural, Plumbing, Dual-Wing HVAC, and Electrical to 1,412 coordinated nodes with zero audit errors. Across 246 real public Pascal buildings, the suite runs with zero crashes, zero NaN geometry, and 582 passing deterministic unit tests.

@@ -11,9 +11,9 @@ Timed ~58-second showcase beat sheet and studio narration text for `@kruschdev/p
 | `0:11 - 0:19` | 2. Cutaway & Layer 1: Structural (IRC) | Horizontal cutaway wipe strips roofs and finishes into Framing X-Ray, revealing beams, columns, headers, flat-roof joists, and firestops (`0` errors) |
 | `0:19 - 0:26` | 3. Layer 2: Plumbing (IPC) | Color-coded hot and cold PEX, sloped DWV drains, vents, water heater, and manifolds fade in strictly beneath structural girders (`0` errors) |
 | `0:26 - 0:34` | 4. Layer 3: Dual-Wing HVAC (IMC) | Split West 4-Ton and East 2-Ton air handlers, supply and return trunks tucked under the 2.5 meter flat-roof joists, ERV fresh air, and grounded exterior condensers (`0` errors) |
-| `0:34 - 0:42` | 5. Layer 4: Electrical (NEC) | Panels (`MDP-1`, `SP-2`), 203 devices, Smoke/CO alarms, and color-coded circuits weave around all higher-priority trades and all 30 door and window prisms (`0` glass cuts, `0` errors) |
-| `0:42 - 0:54` | 6. Interior Floor Slice & Full Cutaway Orbit | Live slice down to Main Floor to inspect interior rough-in up close, then lift back to Floor 2 for a sweeping 3D orbit of all 1,428 coordinated nodes |
-| `0:54 - 1:00` | 7. Kernel Architecture & Corpus Proof | Three-layer declarative kernel summary: `581/581` unit tests, `145/246` real public Pascal buildings `0/0/0/0` clean, `0` crashes, MIT open source |
+| `0:34 - 0:42` | 5. Layer 4: Electrical (NEC) | Panels (`MDP-1`, `SP-2`), 195 devices, Smoke/CO alarms, and color-coded circuits weave around all higher-priority trades, the open Lanai courtyard, and all 30 door and window prisms (`0` glass cuts, `0` errors) |
+| `0:42 - 0:54` | 6. Interior Floor Slice & Full Cutaway Orbit | Live slice down to Main Floor to inspect interior rough-in up close, then lift back to Floor 2 for a sweeping 3D orbit of all 1,412 coordinated nodes |
+| `0:54 - 1:00` | 7. Kernel Architecture & Corpus Proof | Three-layer declarative kernel summary: `582/582` unit tests, `145/246` real public Pascal buildings `0/0/0/0` clean, `0` crashes, MIT open source |
 
 ## Narration Text (`gemini-3.8-flash-tts`, voice `Charon`)
 
