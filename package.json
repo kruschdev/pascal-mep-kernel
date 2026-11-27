@@ -1,0 +1,74 @@
+{
+  "name": "@kruschdev/pascal-mep-kernel",
+  "version": "0.1.0",
+  "description": "Shared zero-dependency 3-layer spatial anatomy, legal-cavity MEP routing graph, and single-source declarative code constraint engine for Pascal Editor plugins.",
+  "author": "Kevin Ruschman <kruschdev@users.noreply.github.com>",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kruschdev/pascal-mep-kernel.git"
+  },
+  "homepage": "https://github.com/kruschdev/pascal-mep-kernel",
+  "bugs": {
+    "url": "https://github.com/kruschdev/pascal-mep-kernel/issues"
+  },
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./types": {
+      "types": "./dist/types.d.ts",
+      "import": "./dist/types.js",
+      "default": "./dist/types.js"
+    },
+    "./anatomy": {
+      "types": "./dist/anatomy/index.d.ts",
+      "import": "./dist/anatomy/index.js",
+      "default": "./dist/anatomy/index.js"
+    },
+    "./router": {
+      "types": "./dist/router/index.d.ts",
+      "import": "./dist/router/index.js",
+      "default": "./dist/router/index.js"
+    },
+    "./rules": {
+      "types": "./dist/rules/index.d.ts",
+      "import": "./dist/rules/index.js",
+      "default": "./dist/rules/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "bun scripts/build-dist.ts",
+    "check-types": "tsc --noEmit",
+    "test": "bun test src",
+    "check:purity": "bun scripts/check-purity.ts",
+    "check": "bun run check-types && bun test && bun run check:purity && bun run build"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.3.5",
+    "typescript": "^5.9.3"
+  },
+  "keywords": [
+    "pascal",
+    "mep",
+    "bim",
+    "aeco",
+    "nec",
+    "ipc",
+    "imc",
+    "irc",
+    "spatial-kernel",
+    "routing"
+  ]
+}

@@ -1,0 +1,64 @@
+/**
+ * INV-MEP-01 Purity Gate:
+ * Verifies `@kruschdev/pascal-mep-kernel` bundles with ZERO imports from React, Three.js,
+ * `@pascal-app/*`, Next.js, Zod, Zustand, or Node built-ins (`node:*`).
+ */
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import type { BunPlugin } from 'bun'
+
+const root = fileURLToPath(new URL('..', import.meta.url))
+const forbiddenPattern = /^(three|react|react-dom|@pascal-app\/|next|zod|zustand|node:|fs|path|url|crypto|os|child_process)(\/|$)/
+
+const entries = [
+  'src/index.ts',
+  'src/types.ts',
+  'src/anatomy/index.ts',
+  'src/router/index.ts',
+  'src/rules/index.ts',
+].filter((e) => fs.existsSync(path.join(root, e)))
+
+type Hit = { entry: string; specifier: string; importer: string }
+const allHits: Hit[] = []
+
+for (const entry of entries) {
+  const hits: Hit[] = []
+  const gate: BunPlugin = {
+    name: 'kernel-purity-gate',
+    setup(build) {
+      build.onResolve({ filter: forbiddenPattern }, (args) => {
+        hits.push({
+          entry,
+          specifier: args.path,
+          importer: args.importer.replace(root, ''),
+        })
+        return { path: args.path, external: true }
+      })
+    },
+  }
+
+  const res = await Bun.build({
+    entrypoints: [path.join(root, entry)],
+    target: 'browser',
+    format: 'esm',
+    splitting: false,
+    plugins: [gate],
+    throw: false,
+  })
+  if (!res.success) {
+    for (const log of res.logs) console.error(log)
+    process.exit(1)
+  }
+  allHits.push(...hits)
+}
+
+if (allHits.length > 0) {
+  console.error('INV-MEP-01 purity gate FAILED:')
+  for (const h of allHits) {
+    console.error(`  [${h.entry}] ${h.importer} -> ${h.specifier}`)
+  }
+  process.exit(1)
+}
+
+console.log(`Kernel purity gate PASSED (${entries.length}/${entries.length} entries 100% framework-free & zero-dep).`)
