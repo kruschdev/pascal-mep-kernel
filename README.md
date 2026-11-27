@@ -17,7 +17,7 @@ I built `@kruschdev/pascal-mep-kernel` so Structural (`IRC`), Plumbing (`IPC`), 
 
 ![Live Pascal Editor Cutaway Showcase on Aymeric House: Finished Two-Story Architecture peeling into Framing X-Ray and layering Structural (IRC), Plumbing (IPC), Dual-Wing HVAC (IMC), and Electrical (NEC) to 1,412 coordinated nodes with 0/0/0/0 audit errors](./assets/aymeric-house-4trade-cutaway.gif)
 
-**[Watch Full 720p HD Narrated Cutaway Walkthrough (`assets/aymeric-house-4trade-cutaway.mp4`)](./assets/aymeric-house-4trade-cutaway.mp4)** · **[Media Kit & Launch Copy](./docs/MEDIA-KIT.md)** · **[Walkthrough Script](./docs/WALKTHROUGH-SCRIPT.md)**
+**[Watch 4-Trade Deep-Dive Walkthrough w/ Breaker Box & BOMs (`assets/aymeric-house-4trade-deepdive-x.mp4`)](./assets/aymeric-house-4trade-deepdive-x.mp4)** · **[Cutaway Showcase (`assets/aymeric-house-4trade-cutaway.mp4`)](./assets/aymeric-house-4trade-cutaway.mp4)** · **[Media Kit](./docs/MEDIA-KIT.md)** · **[Deep-Dive Script](./docs/DEEPDIVE-SCRIPT.md)**
 
 On **Aymeric House** (two stories, 21 zones, U-shaped open `Lanai` courtyard with pool, pitched wing roofs, and central flat roof), one coordinated pass produces **1,412 nodes** with **`0 / 0 / 0 / 0` errors**, **zero ducts or electrical cables crossing the courtyard**, and **zero wires cutting any of the 30 door and window openings**.
 
