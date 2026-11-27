@@ -94,7 +94,7 @@ export function belongsToLevel(
     cur = parent
   }
 
-  if (options.includeUnparented && node.parentId == null) {
+  if (options.includeUnparented && (node.parentId == null || node.parentId === '')) {
     return true
   }
   return false
@@ -185,7 +185,88 @@ export function compareLevelsVertically(
     return aBase - bBase
   }
 
+  const aIdx = typeof a.index === 'number' && Number.isFinite(a.index) ? a.index : null
+  const bIdx = typeof b.index === 'number' && Number.isFinite(b.index) ? b.index : null
+  if (aIdx !== null && bIdx !== null && Math.abs(aIdx - bIdx) > 1e-6) {
+    return aIdx - bIdx
+  }
+
   return levelSortOrder(a) - levelSortOrder(b)
+}
+
+/**
+ * Single-pass O(N) index of building ownership, walled levels, and max wall heights
+ * used internally to avoid O(L * N) nested `Object.values(nodes)` scans.
+ */
+type LevelHierarchyIndex = {
+  readonly levels: readonly SceneNodeLike[]
+  readonly buildingByLevelId: ReadonlyMap<string, string | null>
+  readonly walledLevelIds: ReadonlySet<string>
+  readonly maxWallHeightByLevel: ReadonlyMap<string, number>
+}
+
+function sameBuildingId(
+  bA: string | null,
+  bB: string | null,
+  strictNullBuilding: boolean,
+): boolean {
+  if (strictNullBuilding) return bA === bB
+  if (bA && bB && bA !== bB) return false
+  return true
+}
+
+function buildLevelHierarchyIndex(
+  nodes: Readonly<Record<string, SceneNodeLike>>,
+  includeHiddenWalls: boolean,
+): LevelHierarchyIndex {
+  const levels: SceneNodeLike[] = []
+  const buildingByChildLevel = new Map<string, string>()
+  const walledLevelIds = new Set<string>()
+  const maxWallHeightByLevel = new Map<string, number>()
+
+  for (const n of Object.values(nodes)) {
+    if (n.type === 'level') {
+      levels.push(n)
+    } else if (n.type === 'building' && Array.isArray(n.children)) {
+      for (const cid of n.children) {
+        if (!buildingByChildLevel.has(cid)) {
+          buildingByChildLevel.set(cid, n.id)
+        }
+      }
+    } else if (n.type === 'wall') {
+      if (!includeHiddenWalls && n.visible === false) continue
+      const lid = resolveNodeLevelId(nodes, n, { allowDanglingParentId: false })
+      if (!lid) continue
+      walledLevelIds.add(lid)
+      const h = n.height
+      if (typeof h === 'number' && Number.isFinite(h) && h > 1.5 && h <= 12) {
+        const prev = maxWallHeightByLevel.get(lid) ?? 0
+        if (h > prev) maxWallHeightByLevel.set(lid, h)
+      }
+    }
+  }
+
+  const buildingByLevelId = new Map<string, string | null>()
+  for (const lvl of levels) {
+    let bId: string | null = null
+    if (typeof lvl.parentId === 'string' && lvl.parentId.length > 0) {
+      const p = nodes[lvl.parentId]
+      if (p?.type === 'building') {
+        bId = p.id
+      }
+    }
+    if (bId === null) {
+      const viaChild = buildingByChildLevel.get(lvl.id)
+      if (viaChild !== undefined) {
+        bId = viaChild
+      } else if (typeof lvl.parentId === 'string' && lvl.parentId.length > 0) {
+        bId = lvl.parentId
+      }
+    }
+    buildingByLevelId.set(lvl.id, bId)
+  }
+
+  return { levels, buildingByLevelId, walledLevelIds, maxWallHeightByLevel }
 }
 
 /** True when a level represents a below-grade basement story (`level < 0` or elevation `< -0.5 m`). */
@@ -217,6 +298,9 @@ export function levelHasWalls(
 
 /**
  * Resolve a single wall's physical height in meters (`wall.height` -> parent `level.height` -> `fallbackM`).
+ *
+ * Defaults `fallbackM` to `2.55 m` (standard stud-framing rough wall height), intentionally distinct
+ * from `resolveLevelHeightM`'s `2.7 m` full story floor-to-ceiling default.
  */
 export function resolveWallHeightM(
   nodes: Readonly<Record<string, SceneNodeLike>>,
@@ -303,13 +387,18 @@ export function getLowerWalledLevelIds(
   const includeHiddenWalls = options.includeHiddenWalls ?? false
   const strictNullBuilding = options.strictNullBuilding ?? false
 
+  const idx = buildLevelHierarchyIndex(nodes, includeHiddenWalls)
+  const curBuildingId = idx.buildingByLevelId.get(levelId) ?? null
+
   const lower: SceneNodeLike[] = []
-  for (const n of Object.values(nodes)) {
-    if (n.type !== 'level' || n.id === levelId) continue
-    if (!areLevelsInSameBuilding(nodes, cur, n, strictNullBuilding)) continue
+  for (const n of idx.levels) {
+    if (n.id === levelId) continue
+    if (!sameBuildingId(curBuildingId, idx.buildingByLevelId.get(n.id) ?? null, strictNullBuilding)) {
+      continue
+    }
     if (excludeBasements && isBasementLevel(n)) continue
     if (compareLevelsVertically(n, cur) >= 0) continue
-    if (!levelHasWalls(nodes, n.id, includeHiddenWalls)) continue
+    if (!idx.walledLevelIds.has(n.id)) continue
     lower.push(n)
   }
 
@@ -326,15 +415,42 @@ export function resolveLowerWalledLevelsSummary(
   levelId: string | null | undefined,
   options: { readonly excludeBasements?: boolean; readonly includeHiddenWalls?: boolean } = {},
 ): LowerWalledLevelsSummary {
-  const lowerLevelIds = getLowerWalledLevelIds(nodes, levelId, {
-    excludeBasements: options.excludeBasements ?? true,
-    includeHiddenWalls: options.includeHiddenWalls ?? false,
-  })
+  if (!levelId) {
+    return { cumulativeBelowHeightM: 0, lowerLevelIds: [], groundLevelId: null }
+  }
+  const cur = nodes[levelId]
+  if (!cur || cur.type !== 'level') {
+    return { cumulativeBelowHeightM: 0, lowerLevelIds: [], groundLevelId: null }
+  }
+
+  const excludeBasements = options.excludeBasements ?? true
+  const includeHiddenWalls = options.includeHiddenWalls ?? false
+  const idx = buildLevelHierarchyIndex(nodes, includeHiddenWalls)
+  const curBuildingId = idx.buildingByLevelId.get(levelId) ?? null
+
+  const lower: SceneNodeLike[] = []
+  for (const n of idx.levels) {
+    if (n.id === levelId) continue
+    if (!sameBuildingId(curBuildingId, idx.buildingByLevelId.get(n.id) ?? null, false)) continue
+    if (excludeBasements && isBasementLevel(n)) continue
+    if (compareLevelsVertically(n, cur) >= 0) continue
+    if (!idx.walledLevelIds.has(n.id)) continue
+    lower.push(n)
+  }
+
+  lower.sort(compareLevelsVertically)
+  const lowerLevelIds = lower.map((l) => l.id)
+
   let cumulativeBelowHeightM = 0
-  for (const lid of lowerLevelIds) {
-    cumulativeBelowHeightM += resolveLevelHeightM(nodes, lid, {
-      includeHiddenWalls: options.includeHiddenWalls ?? false,
-    })
+  for (const lvl of lower) {
+    const maxWallH = idx.maxWallHeightByLevel.get(lvl.id) ?? 0
+    if (maxWallH > 0) {
+      cumulativeBelowHeightM += maxWallH
+    } else if (typeof lvl.height === 'number' && Number.isFinite(lvl.height) && lvl.height > 1.5 && lvl.height <= 12) {
+      cumulativeBelowHeightM += lvl.height
+    } else {
+      cumulativeBelowHeightM += 2.7
+    }
   }
   return {
     cumulativeBelowHeightM,
@@ -374,11 +490,14 @@ export function isHighestWalledLevelInBuilding(
   if (!cur || cur.type !== 'level') return true
   const includeHiddenWalls = options.includeHiddenWalls ?? false
 
-  for (const n of Object.values(nodes)) {
-    if (n.type !== 'level' || n.id === levelId) continue
-    if (!areLevelsInSameBuilding(nodes, cur, n, false)) continue
+  const idx = buildLevelHierarchyIndex(nodes, includeHiddenWalls)
+  const curBuildingId = idx.buildingByLevelId.get(levelId) ?? null
+
+  for (const n of idx.levels) {
+    if (n.id === levelId) continue
+    if (!sameBuildingId(curBuildingId, idx.buildingByLevelId.get(n.id) ?? null, false)) continue
     if (compareLevelsVertically(n, cur) <= 0) continue
-    if (levelHasWalls(nodes, n.id, includeHiddenWalls)) return false
+    if (idx.walledLevelIds.has(n.id)) return false
   }
   return true
 }

@@ -155,15 +155,11 @@ function isCanonicalWallLike(wall: CanonicalWall | SceneNodeLike): wall is Canon
   )
 }
 
-/**
- * Extract all doors and windows hosted by a given wall (`CanonicalWall` or raw `SceneNodeLike`),
- * preserving both `rawSillYM` (unclamped `>= 0` for floor-to-ceiling storefront glass) and
- * `framedSillYM` (`Math.max(0.08, rawSillYM)` for windows, `0` for doors), and constructing
- * exact 3D wall-local `OrientedPrismY` keepout prisms.
- */
-export function extractCanonicalWallOpenings(
+function extractCanonicalWallOpeningsFromCandidates(
   nodes: Readonly<Record<string, SceneNodeLike>>,
   wall: CanonicalWall | SceneNodeLike,
+  candidates: readonly SceneNodeLike[],
+  childIds: ReadonlySet<string>,
   opts: ExtractWallOpeningsOptions = {},
 ): CanonicalWallOpening[] {
   if (!Array.isArray(wall.start) || !Array.isArray(wall.end)) return []
@@ -197,26 +193,6 @@ export function extractCanonicalWallOpenings(
             rawWallNode.thickness > 0
           ? rawWallNode.thickness
           : 0.14
-
-  const childIds = new Set<string>()
-  if (!canonical && Array.isArray(wall.children)) {
-    for (const cid of wall.children) childIds.add(cid)
-  }
-  if (rawWallNode && Array.isArray(rawWallNode.children)) {
-    for (const cid of rawWallNode.children) childIds.add(cid)
-  }
-
-  const seenIds = new Set<string>()
-  const candidates: SceneNodeLike[] = []
-  for (const n of Object.values(nodes)) {
-    if (n.id === wall.id) continue
-    if (n.parentId === wall.id || n.wallId === wall.id || childIds.has(n.id)) {
-      if (!seenIds.has(n.id)) {
-        seenIds.add(n.id)
-        candidates.push(n)
-      }
-    }
-  }
 
   const includeHidden = opts.includeHidden ?? false
   const out: CanonicalWallOpening[] = []
@@ -368,6 +344,45 @@ export function extractCanonicalWallOpenings(
 }
 
 /**
+ * Extract all doors and windows hosted by a given wall (`CanonicalWall` or raw `SceneNodeLike`),
+ * preserving both `rawSillYM` (unclamped `>= 0` for floor-to-ceiling storefront glass) and
+ * `framedSillYM` (`Math.max(0.08, rawSillYM)` for windows, `0` for doors), and constructing
+ * exact 3D wall-local `OrientedPrismY` keepout prisms.
+ */
+export function extractCanonicalWallOpenings(
+  nodes: Readonly<Record<string, SceneNodeLike>>,
+  wall: CanonicalWall | SceneNodeLike,
+  opts: ExtractWallOpeningsOptions = {},
+): CanonicalWallOpening[] {
+  if (!Array.isArray(wall.start) || !Array.isArray(wall.end)) return []
+
+  const canonical = isCanonicalWallLike(wall)
+  const rawWallNode = nodes[wall.id]
+
+  const childIds = new Set<string>()
+  if (!canonical && Array.isArray(wall.children)) {
+    for (const cid of wall.children) childIds.add(cid)
+  }
+  if (rawWallNode && Array.isArray(rawWallNode.children)) {
+    for (const cid of rawWallNode.children) childIds.add(cid)
+  }
+
+  const seenIds = new Set<string>()
+  const candidates: SceneNodeLike[] = []
+  for (const n of Object.values(nodes)) {
+    if (n.id === wall.id) continue
+    if (n.parentId === wall.id || n.wallId === wall.id || childIds.has(n.id)) {
+      if (!seenIds.has(n.id)) {
+        seenIds.add(n.id)
+        candidates.push(n)
+      }
+    }
+  }
+
+  return extractCanonicalWallOpeningsFromCandidates(nodes, wall, candidates, childIds, opts)
+}
+
+/**
  * Extract canonical wall segments (with unit tangent, left normal, height, thickness, visibility,
  * and pre-extracted `CanonicalWallOpening[]`) for a level or unscoped scene.
  */
@@ -390,12 +405,46 @@ export function extractCanonicalWalls(
           defaultHeightM: 2.7,
         })
 
-  const walls: CanonicalWall[] = []
+  // Single O(N) pass: collect scoped wall nodes and pre-index opening candidates by host wallId
+  const wallNodes: SceneNodeLike[] = []
+  const openingsByWallId = new Map<string, SceneNodeLike[]>()
+
   for (const n of Object.values(nodes)) {
-    if (n.type !== 'wall') continue
-    const visible = n.visible !== false
-    if (!includeHidden && !visible) continue
-    if (levelId && !belongsToLevel(nodes, n, levelId, { includeUnparented })) continue
+    if (n.type === 'wall') {
+      const visible = n.visible !== false
+      if (!includeHidden && !visible) continue
+      if (levelId && !belongsToLevel(nodes, n, levelId, { includeUnparented })) continue
+      wallNodes.push(n)
+      continue
+    }
+    if (n.type === 'door' || n.type === 'window' || n.type === 'item') {
+      if (!includeHidden && n.visible === false) continue
+      if (typeof n.parentId === 'string' && n.parentId.length > 0 && n.parentId !== n.id) {
+        let list = openingsByWallId.get(n.parentId)
+        if (!list) {
+          list = []
+          openingsByWallId.set(n.parentId, list)
+        }
+        list.push(n)
+      }
+      if (
+        typeof n.wallId === 'string' &&
+        n.wallId.length > 0 &&
+        n.wallId !== n.id &&
+        n.wallId !== n.parentId
+      ) {
+        let list = openingsByWallId.get(n.wallId)
+        if (!list) {
+          list = []
+          openingsByWallId.set(n.wallId, list)
+        }
+        list.push(n)
+      }
+    }
+  }
+
+  const walls: CanonicalWall[] = []
+  for (const n of wallNodes) {
     if (!Array.isArray(n.start) || !Array.isArray(n.end)) continue
 
     const sx = Number(n.start[0])
@@ -409,6 +458,7 @@ export function extractCanonicalWalls(
     const lengthM = Math.hypot(ex - sx, ez - sz)
     if (!Number.isFinite(lengthM) || lengthM < minLengthM) continue
 
+    const visible = n.visible !== false
     const ux = (ex - sx) / lengthM
     const uz = (ez - sz) / lengthM
     const nx = -uz
@@ -435,10 +485,45 @@ export function extractCanonicalWalls(
       visible,
       openings: [],
     }
-    const openings = extractCanonicalWallOpenings(nodes, partialWall, {
-      includeHidden,
-      wallHeightM: heightM,
-    })
+
+    const childIds = new Set<string>()
+    if (Array.isArray(n.children)) {
+      for (const cid of n.children) childIds.add(cid)
+    }
+
+    const indexed = openingsByWallId.get(n.id)
+    let candidates: SceneNodeLike[]
+    if (childIds.size === 0) {
+      candidates = indexed ?? []
+    } else {
+      const seenIds = new Set<string>()
+      candidates = []
+      if (indexed) {
+        for (const c of indexed) {
+          if (!seenIds.has(c.id)) {
+            seenIds.add(c.id)
+            candidates.push(c)
+          }
+        }
+      }
+      for (const cid of childIds) {
+        if (cid === n.id || seenIds.has(cid)) continue
+        const child = nodes[cid]
+        if (child) {
+          seenIds.add(cid)
+          candidates.push(child)
+        }
+      }
+    }
+
+    const openings =
+      candidates.length > 0
+        ? extractCanonicalWallOpeningsFromCandidates(nodes, partialWall, candidates, childIds, {
+            includeHidden,
+            wallHeightM: heightM,
+          })
+        : []
+
     walls.push({
       ...partialWall,
       openings,
@@ -499,6 +584,7 @@ export function findNearestWallToPoint(
   pz: number,
   walls: readonly CanonicalWall[],
 ): NearestWallProjection | null {
+  if (!Number.isFinite(px) || !Number.isFinite(pz)) return null
   let best: NearestWallProjection | null = null
   for (let i = 0; i < walls.length; i++) {
     const wall = walls[i]!

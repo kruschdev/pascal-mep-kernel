@@ -264,8 +264,13 @@ export function segmentIntersectsOrientedPrismY(
   eps = 1e-6,
 ): boolean {
   const [px, py, pz] = typeof padM === 'number' ? [padM, padM, padM] : padM
-  const maxPadXZ = Math.max(px, pz)
-  if (!segmentIntersectsAabb3(a, b, prism.aabb, [maxPadXZ, py, maxPadXZ], eps)) {
+  const posPx = Math.max(0, px)
+  const posPz = Math.max(0, pz)
+  const absCos = Math.abs(prism.cos)
+  const absSin = Math.abs(prism.sin)
+  const worldPadX = posPx * absCos + posPz * absSin
+  const worldPadZ = posPx * absSin + posPz * absCos
+  if (!segmentIntersectsAabb3(a, b, prism.aabb, [worldPadX, Math.max(0, py), worldPadZ], eps)) {
     return false
   }
   // Transform a and b into prism-local frame:

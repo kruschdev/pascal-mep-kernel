@@ -7,6 +7,7 @@
  */
 
 export type * from './schema'
+export type { CandidateCheckResult, CandidateEvaluationResult } from './schema'
 
 export {
   effectivePlacementThreshold,

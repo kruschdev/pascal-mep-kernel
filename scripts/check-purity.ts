@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url'
 import type { BunPlugin } from 'bun'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
-const forbiddenPattern = /^(three|react|react-dom|@pascal-app\/|next|zod|zustand|node:|fs|path|url|crypto|os|child_process)(\/|$)/
+// Reject ALL non-relative imports (bare npm packages, scoped `@pascal-app/*`, `node:*`, `bun:*`, `/abs/path`, etc.)
+const nonRelativePattern = /^(?!\.\.?(\/|$))/
 
 const entries = [
   'src/index.ts',
@@ -17,7 +18,16 @@ const entries = [
   'src/anatomy/index.ts',
   'src/router/index.ts',
   'src/rules/index.ts',
-].filter((e) => fs.existsSync(path.join(root, e)))
+]
+
+const missingEntries = entries.filter((e) => !fs.existsSync(path.join(root, e)))
+if (missingEntries.length > 0) {
+  console.error('INV-MEP-01 purity gate FAILED: missing required entrypoint(s):')
+  for (const m of missingEntries) {
+    console.error(`  - ${m}`)
+  }
+  process.exit(1)
+}
 
 type Hit = { entry: string; specifier: string; importer: string }
 const allHits: Hit[] = []
@@ -27,7 +37,8 @@ for (const entry of entries) {
   const gate: BunPlugin = {
     name: 'kernel-purity-gate',
     setup(build) {
-      build.onResolve({ filter: forbiddenPattern }, (args) => {
+      build.onResolve({ filter: nonRelativePattern }, (args) => {
+        if (!args.importer || args.kind === 'entry-point-build') return null
         hits.push({
           entry,
           specifier: args.path,

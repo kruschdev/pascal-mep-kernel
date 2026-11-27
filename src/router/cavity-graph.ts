@@ -87,6 +87,8 @@ type LayerBuildResult = {
   readonly vertexIds: number[]
 }
 
+const floor3 = (n: number): number => Math.floor((n + 1e-9) * 1000) / 1000
+
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v
 }
@@ -306,6 +308,8 @@ export function compileLegalCavityGraph(
       ? opts.plenumGridStepM
       : DEFAULT_PLENUM_GRID_STEP_M
   const includeSubFloorLayer = opts.includeSubFloorLayer !== false
+  const subFloorBand: 'under-slab' | 'crawlspace' =
+    opts.subFloorBand === 'crawlspace' ? 'crawlspace' : 'under-slab'
   const subFloorY = includeSubFloorLayer
     ? round3(
         typeof opts.subFloorElevationM === 'number' && Number.isFinite(opts.subFloorElevationM)
@@ -329,12 +333,12 @@ export function compileLegalCavityGraph(
         ? 0.16
         : 0.08
 
-  let ceilingPlenumY = round3(levelH - flatSoffitMarginM)
+  let ceilingPlenumY = floor3(levelH - flatSoffitMarginM)
   if (
     roofShell.hasRoofAbove &&
     (roofShell.isFlatRoof || ceilingPlenumY + halfY + roofClearanceM > roofShell.maxRidgeY + 1e-6)
   ) {
-    ceilingPlenumY = round3(Math.min(ceilingPlenumY, roofShell.maxRidgeY - roofClearanceM - halfY))
+    ceilingPlenumY = floor3(Math.min(ceilingPlenumY, roofShell.maxRidgeY - roofClearanceM - halfY))
   }
 
   let atticY: number | null = null
@@ -346,7 +350,7 @@ export function compileLegalCavityGraph(
     const maxAllowedAtticY = roofShell.maxRidgeY - roofClearanceM - halfY
     const candidateAtticY = Math.min(desiredAtticY, maxAllowedAtticY)
     if (candidateAtticY > levelH + 0.05) {
-      atticY = round3(candidateAtticY)
+      atticY = floor3(candidateAtticY)
     }
   }
 
@@ -380,12 +384,12 @@ export function compileLegalCavityGraph(
     return y + roofTopOffset <= roofShell.roofEnvelopeY(x, z) + 1e-6
   }
 
-  // Exact O(1) fast-path for flat roofs and single convex roof segments (all 7 roof kinds
-  // are concave over their convex footprint, so endpoint clearance implies interior clearance).
-  // Falls back to dense `roofShell.isPathClearOfRoof` sampling for multi-segment/valley roofs.
+  // Exact O(1) fast-path for single-plane flat roofs (<= 1 segment) and single convex roof segments
+  // (all 7 roof kinds are concave over their convex footprint, so endpoint clearance implies interior
+  // clearance). Falls back to dense `roofShell.isPathClearOfRoof` sampling for multi-segment/valley roofs.
   const isRoofSegmentClear = (a: Vec3, b: Vec3): boolean => {
     if (!roofShell.hasRoofAbove) return true
-    if (roofShell.isFlatRoof) {
+    if (roofShell.isFlatRoof && roofShell.segments.length === 0) {
       return (
         a[1] + roofTopOffset <= roofShell.roofEnvelopeY(a[0], a[2]) + 1e-6 &&
         b[1] + roofTopOffset <= roofShell.roofEnvelopeY(b[0], b[2]) + 1e-6
@@ -406,6 +410,7 @@ export function compileLegalCavityGraph(
   const edgeKeys = new Set<string>()
   const bandsPresent = new Set<CavityBand>()
   const wallRiserPiers = new Map<string, WallRiserPier[]>()
+  let minBaseWeight = 1
 
   // Track wall vertices per band for O(k) corner-sharing lookup
   const wallBandVertexIds: Record<CavityBand, number[]> = {
@@ -448,6 +453,13 @@ export function compileLegalCavityGraph(
     if (lengthM < 1e-5) return false
 
     edgeKeys.add(key)
+    if (
+      Number.isFinite(params.baseCostWeight) &&
+      params.baseCostWeight > 0 &&
+      params.baseCostWeight < minBaseWeight
+    ) {
+      minBaseWeight = params.baseCostWeight
+    }
 
     const edgeUV: CavityEdge = {
       to: v,
@@ -514,7 +526,7 @@ export function compileLegalCavityGraph(
       wallId,
       wallT: round3(wallT),
       isRiserPier,
-      maxClearY: round3(maxClearY),
+      maxClearY: floor3(maxClearY),
     })
     existingIds.push(id)
     return id
@@ -533,11 +545,13 @@ export function compileLegalCavityGraph(
       const wallTopY = Math.min(levelH, wall.heightM)
       const roofY = roofShell.hasRoofAbove ? roofShell.roofEnvelopeY(x, z) : Number.POSITIVE_INFINITY
       const roofClearY = roofShell.hasRoofAbove ? roofY - roofClearanceM - halfY : Number.POSITIVE_INFINITY
-      const topPlateY = round3(Math.min(wallTopY - TOP_PLATE_MARGIN_M, roofClearY))
-      const pierMaxY = round3(
+      const topPlateY = floor3(Math.min(wallTopY - TOP_PLATE_MARGIN_M, roofClearY))
+      const pierMaxY = floor3(
         Math.min(
           wallTopY - RISER_TOP_MARGIN_M,
-          roofShell.hasRoofAbove ? roofY - Math.min(RISER_TOP_MARGIN_M, roofClearanceM + halfY) : Number.POSITIVE_INFINITY,
+          roofShell.hasRoofAbove
+            ? roofY - Math.max(RISER_TOP_MARGIN_M, roofClearanceM + halfY)
+            : Number.POSITIVE_INFINITY,
         ),
       )
 
@@ -724,6 +738,29 @@ export function compileLegalCavityGraph(
     stepM: Math.max(0.35, Math.min(0.65, effectiveGridStepM * 0.25)),
   }
 
+  // Memoize 2D XZ footprint queries across horizontal layers (overhead-plenum, attic, sub-floor)
+  const fpCoordKey = (x: number, z: number): string => `${Math.round(x * 1000)}:${Math.round(z * 1000)}`
+  const fpStrictPointCache = new Map<string, boolean>()
+  const isFootprintStrictPointInside = (x: number, z: number): boolean => {
+    const k = fpCoordKey(x, z)
+    const cached = fpStrictPointCache.get(k)
+    if (cached !== undefined) return cached
+    const res = footprint.isPointInside(x, z, fpStrictPointOpts)
+    fpStrictPointCache.set(k, res)
+    return res
+  }
+  const fpLayerSegCache = new Map<string, boolean>()
+  const isFootprintLayerSegInside = (a: Vec3, b: Vec3): boolean => {
+    const ka = fpCoordKey(a[0], a[2])
+    const kb = fpCoordKey(b[0], b[2])
+    const k = ka < kb ? `${ka}|${kb}` : `${kb}|${ka}`
+    const cached = fpLayerSegCache.get(k)
+    if (cached !== undefined) return cached
+    const res = footprint.isSegmentInside(a, b, layerSegmentOpts)
+    fpLayerSegCache.set(k, res)
+    return res
+  }
+
   // Pre-sort rooms deterministically for centroid seeding
   const sortedRooms = [...footprint.roomPolygons].sort((a, b) => a.id.localeCompare(b.id))
 
@@ -748,11 +785,11 @@ export function compileLegalCavityGraph(
       const posZ = round3(pier.z + wall.nz * inset)
       const negX = round3(pier.x - wall.nx * inset)
       const negZ = round3(pier.z - wall.nz * inset)
-      const posIn = footprint.isPointInside(posX, posZ, fpStrictPointOpts)
-      const negIn = footprint.isPointInside(negX, negZ, fpStrictPointOpts)
+      const posIn = isFootprintStrictPointInside(posX, posZ)
+      const negIn = isFootprintStrictPointInside(negX, negZ)
       if (posIn && negIn) {
         // Interior partition wall — prefer pier centerline when strictly inside
-        if (footprint.isPointInside(pier.x, pier.z, fpStrictPointOpts)) {
+        if (isFootprintStrictPointInside(pier.x, pier.z)) {
           pushPierSeed(pier.x, pier.z)
         } else {
           pushPierSeed(posX, posZ)
@@ -797,7 +834,7 @@ export function compileLegalCavityGraph(
       const singleSegCol = new Uint8Array(gridRows)
       for (let iz = 0; iz < gridRows; iz++) {
         const z = gridZ[iz]!
-        const isIn = footprint.isPointInside(x, z, fpStrictPointOpts)
+        const isIn = isFootprintStrictPointInside(x, z)
         insideCol[iz] = isIn ? 1 : 0
         if (isIn && roofShell.hasRoofAbove) {
           if (singleSegmentRoof) {
@@ -810,7 +847,7 @@ export function compileLegalCavityGraph(
             }
           } else {
             roofCol[iz] = roofShell.roofEnvelopeY(x, z)
-            if (roofShell.isFlatRoof) singleSegCol[iz] = 1
+            if (roofShell.isFlatRoof && roofShell.segments.length <= 1) singleSegCol[iz] = 1
           }
         } else {
           roofCol[iz] = Number.POSITIVE_INFINITY
@@ -829,12 +866,12 @@ export function compileLegalCavityGraph(
         if (!gridInside[ix]![iz]) continue
         const z = gridZ[iz]!
         if (ix + 1 < gridCols && gridInside[ix + 1]![iz]) {
-          if (footprint.isSegmentInside([x, 0, z], [gridX[ix + 1]!, 0, z], layerSegmentOpts)) {
+          if (isFootprintLayerSegInside([x, 0, z], [gridX[ix + 1]!, 0, z])) {
             gridEdgeEastInside[ix]![iz] = 1
           }
         }
         if (iz + 1 < gridRows && gridInside[ix]![iz + 1]) {
-          if (footprint.isSegmentInside([x, 0, z], [x, 0, gridZ[iz + 1]!], layerSegmentOpts)) {
+          if (isFootprintLayerSegInside([x, 0, z], [x, 0, gridZ[iz + 1]!])) {
             gridEdgeSouthInside[ix]![iz] = 1
           }
         }
@@ -853,13 +890,13 @@ export function compileLegalCavityGraph(
     if (!bounds || gridCols === 0 || gridRows === 0) return { vertexIds: layerIds }
 
     const isPointLegal = (x: number, z: number): boolean => {
-      if (!footprint.isPointInside(x, z, fpStrictPointOpts)) return false
+      if (!isFootprintStrictPointInside(x, z)) return false
       if (checkRoof && !isRoofPointClear(x, layerY, z)) return false
       return true
     }
 
     const isEdgeLegal = (a: Vec3, b: Vec3): boolean => {
-      if (!footprint.isSegmentInside(a, b, layerSegmentOpts)) return false
+      if (!isFootprintLayerSegInside(a, b)) return false
       if (checkRoof && !isRoofSegmentClear(a, b)) return false
       return true
     }
@@ -876,7 +913,7 @@ export function compileLegalCavityGraph(
         if (checkRoof && roofShell.hasRoofAbove && layerY + roofTopOffset > roofY + 1e-6) continue
         const z = gridZ[iz]!
         const maxClearY =
-          checkRoof && roofShell.hasRoofAbove ? round3(roofY - roofTopOffset) : round3(levelH)
+          checkRoof && roofShell.hasRoofAbove ? floor3(roofY - roofTopOffset) : round3(levelH)
         const id = addVertex({
           pos: [x, layerY, z],
           band,
@@ -936,7 +973,7 @@ export function compileLegalCavityGraph(
             const vid = gridIds[ix + 1]![nz]!
             if (vid === -1) continue
             const pb = vertices[vid]!.pos
-            if (!footprint.isSegmentInside(pa, pb, layerSegmentOpts)) continue
+            if (!isFootprintLayerSegInside(pa, pb)) continue
             if (
               (uRoofFast && gridRoofOnSingleSeg[ix + 1]![nz] === 1) ||
               !checkRoof ||
@@ -981,9 +1018,40 @@ export function compileLegalCavityGraph(
       extraSeeds.push(pierInteriorSeeds[pi]!)
     }
 
-    const dedupeRadius = seedDedupeRadius
+    const dedupeRadiusSq = seedDedupeRadius * seedDedupeRadius
     const primaryConnectRadius = Math.max(2.6, effectiveGridStepM * 1.85)
     const fallbackConnectRadius = Math.max(4.5, effectiveGridStepM * 2.8)
+    const fallbackConnectRadiusSq = fallbackConnectRadius * fallbackConnectRadius
+
+    // O(1) lookup map for reusing axis-aligned corner vertices (`BUG-K23-12`)
+    const coordKey = (x: number, z: number): string => `${Math.round(x * 1000)}:${Math.round(z * 1000)}`
+    const layerCoordMap = new Map<string, number>()
+    for (let li = 0; li < layerIds.length; li++) {
+      const lid = layerIds[li]!
+      const lv = vertices[lid]!
+      layerCoordMap.set(coordKey(lv.pos[0], lv.pos[2]), lid)
+    }
+
+    const findOrCreateCornerVertex = (cx: number, cz: number, allowCreate: boolean): number => {
+      const key = coordKey(cx, cz)
+      const existing = layerCoordMap.get(key)
+      if (existing !== undefined) return existing
+      if (!allowCreate) return -1
+      const cornerMaxClearY =
+        checkRoof && roofShell.hasRoofAbove
+          ? floor3(roofShell.roofEnvelopeY(cx, cz) - roofTopOffset)
+          : round3(levelH)
+      const cid = addVertex({
+        pos: [cx, layerY, cz],
+        band,
+        maxClearY: cornerMaxClearY,
+      })
+      layerIds.push(cid)
+      layerCoordMap.set(key, cid)
+      return cid
+    }
+
+    const maxSeedConnections = allowDiagonals ? 3 : 2
 
     for (let si = 0; si < extraSeeds.length; si++) {
       if (layerIds.length >= maxVertsPerLayer) break
@@ -996,7 +1064,9 @@ export function compileLegalCavityGraph(
       let tooClose = false
       for (let li = 0; li < layerIds.length; li++) {
         const ev = vertices[layerIds[li]!]!
-        if (Math.hypot(ev.pos[0] - seed.x, ev.pos[2] - seed.z) <= dedupeRadius) {
+        const dx = ev.pos[0] - seed.x
+        const dz = ev.pos[2] - seed.z
+        if (dx * dx + dz * dz <= dedupeRadiusSq) {
           if (isEdgeLegal(seedPos, ev.pos)) {
             tooClose = true
             break
@@ -1007,39 +1077,80 @@ export function compileLegalCavityGraph(
 
       const maxClearY =
         checkRoof && roofShell.hasRoofAbove
-          ? round3(roofShell.roofEnvelopeY(seed.x, seed.z) - roofTopOffset)
+          ? floor3(roofShell.roofEnvelopeY(seed.x, seed.z) - roofTopOffset)
           : round3(levelH)
       const newId = addVertex({
         pos: seedPos,
         band,
         maxClearY,
       })
+      layerCoordMap.set(coordKey(seed.x, seed.z), newId)
 
-      // Connect to up to 3 nearest legal vertices on this layer
-      const candidates: Array<{ id: number; dist: number }> = []
+      // Connect to nearest legal vertices on this layer
+      const candidates: Array<{ id: number; distSq: number }> = []
       for (let li = 0; li < layerIds.length; li++) {
         const otherId = layerIds[li]!
         const ov = vertices[otherId]!
-        const d = Math.hypot(ov.pos[0] - seed.x, ov.pos[2] - seed.z)
-        if (d <= fallbackConnectRadius && d > 1e-4) {
-          candidates.push({ id: otherId, dist: d })
+        const dx = ov.pos[0] - seed.x
+        const dz = ov.pos[2] - seed.z
+        const dSq = dx * dx + dz * dz
+        if (dSq <= fallbackConnectRadiusSq && dSq > 1e-8) {
+          candidates.push({ id: otherId, distSq: dSq })
         }
       }
-      candidates.sort((a, b) => a.dist - b.dist || a.id - b.id)
+      candidates.sort((a, b) => a.distSq - b.distSq || a.id - b.id)
 
+      const primaryConnectRadiusSq = primaryConnectRadius * primaryConnectRadius
       let connected = 0
-      for (let ci = 0; ci < candidates.length && connected < 3; ci++) {
+      for (let ci = 0; ci < candidates.length && connected < maxSeedConnections; ci++) {
         const cand = candidates[ci]!
-        if (cand.dist > primaryConnectRadius && connected > 0) break
+        if (cand.distSq > primaryConnectRadiusSq && connected > 0) break
         const targetPos = vertices[cand.id]!.pos
-        if (isEdgeLegal(seedPos, targetPos)) {
-          addUndirectedEdge(newId, cand.id, {
-            isWallEdge: false,
-            isVerticalTransition: false,
-            baseCostWeight,
-            bandOverride: band,
-          })
-          connected += 1
+        const isAxisAligned =
+          Math.abs(seed.x - targetPos[0]) < 1e-3 || Math.abs(seed.z - targetPos[2]) < 1e-3
+        if (allowDiagonals || isAxisAligned) {
+          if (isEdgeLegal(seedPos, targetPos)) {
+            addUndirectedEdge(newId, cand.id, {
+              isWallEdge: false,
+              isVerticalTransition: false,
+              baseCostWeight,
+              bandOverride: band,
+            })
+            connected += 1
+          }
+        } else {
+          // Strict orthogonal L-bend connection via an axis-aligned corner vertex (`BUG-K23-12`)
+          const corners: readonly Vec3[] = [
+            [seed.x, layerY, targetPos[2]],
+            [targetPos[0], layerY, seed.z],
+          ]
+          for (let ki = 0; ki < corners.length; ki++) {
+            const cornerPos = corners[ki]!
+            if (!isPointLegal(cornerPos[0], cornerPos[2])) continue
+            if (!isEdgeLegal(seedPos, cornerPos) || !isEdgeLegal(cornerPos, targetPos)) continue
+            const cornerId = findOrCreateCornerVertex(
+              cornerPos[0],
+              cornerPos[2],
+              layerIds.length < maxVertsPerLayer || connected === 0,
+            )
+            if (cornerId === -1) continue
+            const e1 = addUndirectedEdge(newId, cornerId, {
+              isWallEdge: false,
+              isVerticalTransition: false,
+              baseCostWeight,
+              bandOverride: band,
+            })
+            const e2 = addUndirectedEdge(cornerId, cand.id, {
+              isWallEdge: false,
+              isVerticalTransition: false,
+              baseCostWeight,
+              bandOverride: band,
+            })
+            if (e1 || e2) {
+              connected += 1
+              break
+            }
+          }
         }
       }
 
@@ -1064,7 +1175,7 @@ export function compileLegalCavityGraph(
 
   const subFloorLayer =
     subFloorY !== null
-      ? buildHorizontalLayer('under-slab', subFloorY, false, false, COST_SUB_FLOOR)
+      ? buildHorizontalLayer(subFloorBand, subFloorY, false, false, COST_SUB_FLOOR)
       : { vertexIds: [] }
 
   // ─── Inter-Layer Connections ──────────────────────────────────────────────
@@ -1078,23 +1189,26 @@ export function compileLegalCavityGraph(
   ): boolean => {
     if (targetLayerIds.length === 0) return false
     const srcPos = vertices[srcId]!.pos
+    const maxRadiusSq = maxRadiusM * maxRadiusM
 
-    const candidates: Array<{ id: number; dist: number }> = []
+    const candidates: Array<{ id: number; distSq: number }> = []
     for (let i = 0; i < targetLayerIds.length; i++) {
       const tid = targetLayerIds[i]!
       const tp = vertices[tid]!.pos
-      const d = Math.hypot(tp[0] - srcPos[0], tp[2] - srcPos[2])
-      if (d <= maxRadiusM) {
-        candidates.push({ id: tid, dist: d })
+      const dx = tp[0] - srcPos[0]
+      const dz = tp[2] - srcPos[2]
+      const dSq = dx * dx + dz * dz
+      if (dSq <= maxRadiusSq) {
+        candidates.push({ id: tid, distSq: dSq })
       }
     }
-    candidates.sort((a, b) => a.dist - b.dist || a.id - b.id)
+    candidates.sort((a, b) => a.distSq - b.distSq || a.id - b.id)
 
     for (let i = 0; i < candidates.length; i++) {
       const cand = candidates[i]!
       const tid = cand.id
       const targetPos = vertices[tid]!.pos
-      if (cand.dist > 1e-4 && !footprint.isSegmentInside(srcPos, targetPos, layerSegmentOpts)) continue
+      if (cand.distSq > 1e-8 && !isFootprintLayerSegInside(srcPos, targetPos)) continue
       if (checkRoof && !isRoofSegmentClear(srcPos, targetPos)) continue
       if (checkOpenings && segmentIntersectsAnyOpening(srcPos, targetPos, openingPrisms, openingPad)) {
         continue
@@ -1158,6 +1272,10 @@ export function compileLegalCavityGraph(
     ceilingPlenumY,
     atticY,
     subFloorY,
+    compiledHalfXZ: halfXZ,
+    compiledHalfY: halfY,
+    compiledRoofClearanceM: roofClearanceM,
+    minBaseWeight,
   }
 }
 

@@ -138,16 +138,16 @@ export function resolveMepRunExtents(run: SceneNodeLike): MepRunExtents {
   if (t === 'hvac:duct-run' || t === 'duct-segment') {
     const shape = typeof run.shape === 'string' ? run.shape : 'round'
     if (shape === 'rectangular') {
-      const widthIn = positiveFinite(run.width) ?? (t === 'duct-segment' ? 14 : 10)
-      const heightIn = positiveFinite(run.height) ?? 8
+      const widthIn = parseNominalInches(run.width) ?? (t === 'duct-segment' ? 14 : 10)
+      const heightIn = parseNominalInches(run.height) ?? 8
       return {
         halfXZ: Math.max(0.025, (widthIn * INCHES_TO_METERS) / 2),
         halfY: Math.max(0.025, (heightIn * INCHES_TO_METERS) / 2),
       }
     }
     const diaIn =
-      positiveFinite(run.diameter) ??
-      positiveFinite(run.width) ??
+      parseNominalInches(run.diameter) ??
+      parseNominalInches(run.width) ??
       (t === 'duct-segment' ? 8 : 6)
     const r = Math.max(0.015, (diaIn * INCHES_TO_METERS) / 2)
     return { halfXZ: r, halfY: r }
@@ -512,10 +512,10 @@ export function getHvacEquipmentPrism(node: SceneNodeLike): OrientedPrismY | nul
                       ? [0.52, 0.38, 0.4]
                       : [0.6, 0.7, 1.1]
 
-  // explicitDims follows Three.js Y-up [width, height, depth]
-  const w = explicitDims ? explicitDims[0] : positiveFinite(node.width) ?? defaultDims[0]
-  const h = explicitDims ? explicitDims[1] : positiveFinite(node.height) ?? defaultDims[2]
-  const d = explicitDims ? explicitDims[2] : positiveFinite(node.depth) ?? defaultDims[1]
+  // explicitDims follows Three.js Y-up [width, height, depth]; guard <= 0 / non-finite per axis
+  const w = positiveFinite(explicitDims?.[0]) ?? positiveFinite(node.width) ?? defaultDims[0]
+  const h = positiveFinite(explicitDims?.[1]) ?? positiveFinite(node.height) ?? defaultDims[2]
+  const d = positiveFinite(explicitDims?.[2]) ?? positiveFinite(node.depth) ?? defaultDims[1]
   const rotY = extractNodeYawRad(node.rotation)
 
   return createThreeYawPrism({
@@ -637,7 +637,7 @@ export function getPlumbingFixturePrism(node: SceneNodeLike): OrientedPrismY | n
   if (explicitD !== null) d = explicitD
 
   const rotY = extractNodeYawRad(node.rotation)
-  const minY = centeredY ? y - h / 2 : Math.max(0, y - roughInY)
+  const minY = centeredY ? y - h / 2 : y >= 0 ? Math.max(0, y - roughInY) : y - roughInY
   const maxY = centeredY ? y + h / 2 : minY + h
 
   return createThreeYawPrism({
@@ -1276,11 +1276,15 @@ export type DetectPathClashesParams = SegmentClashParams & {
  */
 export class TradeOccupancyGrid {
   private readonly _obstacles: OccupancyObstacle[]
+  private readonly _activeIds = new Set<string>()
   private readonly _reservations = new Map<string, Set<string>>()
   private _seq = 1
 
   constructor(initialObstacles: readonly OccupancyObstacle[] = []) {
     this._obstacles = [...initialObstacles]
+    for (const obs of this._obstacles) {
+      this._activeIds.add(obs.id)
+    }
   }
 
   get obstacles(): readonly OccupancyObstacle[] {
@@ -1292,7 +1296,10 @@ export class TradeOccupancyGrid {
    * so lower-priority trades and subsequent sibling runs avoid it by construction.
    */
   reserveRun(params: ReserveRunParams): string {
-    const reservationId = `res:${params.runId}:${this._seq++}`
+    let reservationId = `res:${params.runId}:${this._seq++}`
+    while (this._reservations.has(reservationId) || this._activeIds.has(reservationId)) {
+      reservationId = `res:${params.runId}:${this._seq++}`
+    }
     const halfXZ = clampNonNegative(params.halfXZ, 0)
     const halfY = clampNonNegative(params.halfY, 0)
     const clearanceM = clampNonNegative(params.clearanceM, DEFAULT_CLEARANCE_M)
@@ -1305,8 +1312,12 @@ export class TradeOccupancyGrid {
       const b = params.path[i + 1]
       if (!isVec3(a) || !isVec3(b)) continue
       const prism = createSweptSegmentPrism(a, b, halfXZ, halfY)
-      const segId = `${reservationId}:seg${i}`
+      let segId = `${reservationId}:seg${i}`
+      while (this._activeIds.has(segId)) {
+        segId = `${reservationId}:seg${i}#${this._seq++}`
+      }
       ids.add(segId)
+      this._activeIds.add(segId)
       this._obstacles.push({
         id: segId,
         nodeId: params.runId,
@@ -1328,12 +1339,14 @@ export class TradeOccupancyGrid {
    * Reserve an arbitrary AABB or `OrientedPrismY` obstacle (e.g., placed equipment or keepout box).
    */
   reserveBox(params: ReserveBoxParams): string {
-    const reservationId = this._reservations.has(params.id)
-      ? `${params.id}#${this._seq++}`
-      : params.id
+    let reservationId = params.id
+    while (this._reservations.has(reservationId) || this._activeIds.has(reservationId)) {
+      reservationId = `${params.id}#${this._seq++}`
+    }
     const clearanceM = clampNonNegative(params.clearanceM, DEFAULT_CLEARANCE_M)
     const nodeId = params.nodeId ?? params.id
 
+    this._activeIds.add(reservationId)
     this._obstacles.push({
       id: reservationId,
       nodeId,
@@ -1351,7 +1364,7 @@ export class TradeOccupancyGrid {
   }
 
   /**
-   * Remove all obstacles previously inserted by `reserveRun` or `reserveBox`.
+   * Remove all obstacles previously inserted by `reserveRun` or `reserveBox` in a single O(M) pass.
    */
   unreserve(reservationId: string): void {
     const ids = this._reservations.get(reservationId)
@@ -1359,11 +1372,16 @@ export class TradeOccupancyGrid {
     this._reservations.delete(reservationId)
     if (ids.size === 0) return
 
-    for (let i = this._obstacles.length - 1; i >= 0; i--) {
-      const obs = this._obstacles[i]
-      if (obs && ids.has(obs.id)) {
-        this._obstacles.splice(i, 1)
+    let write = 0
+    for (let i = 0; i < this._obstacles.length; i++) {
+      const obs = this._obstacles[i]!
+      if (!ids.has(obs.id)) {
+        this._obstacles[write++] = obs
       }
+    }
+    this._obstacles.length = write
+    for (const id of ids) {
+      this._activeIds.delete(id)
     }
   }
 
@@ -1409,7 +1427,9 @@ export class TradeOccupancyGrid {
       if (!isVec3(a) || !isVec3(b)) continue
       const segHits = this.segmentClashes(a, b, params)
       for (const obstacle of segHits) {
-        const key = deduplicateByNode ? obstacle.nodeId : `${obstacle.nodeId}:${i}`
+        const key = deduplicateByNode
+          ? `${obstacle.nodeId}::${obstacle.kind}`
+          : `${obstacle.nodeId}::${obstacle.kind}:${i}`
         if (seen.has(key)) continue
         seen.add(key)
         records.push({ obstacle, segmentIndex: i })

@@ -19,6 +19,7 @@ import {
   type Vec2,
   type Vec3,
   type XzBounds2D,
+  isVec3,
   round3,
 } from '../types'
 import { belongsToLevel, resolveLevelHeightM, resolveWallHeightM } from './levels'
@@ -334,9 +335,29 @@ export function extractBoundedWallFaces(
   const splits: number[][] = validWalls.map((w) => [0, w.lengthM])
   const JUNCTION_SNAP = 0.25
 
+  // Precompute per-wall 2D AABBs expanded by JUNCTION_SNAP for O(1) pairwise rejection
+  const wallAabbs: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = validWalls.map(
+    (w) => ({
+      minX: Math.min(w.start[0], w.end[0]) - JUNCTION_SNAP,
+      maxX: Math.max(w.start[0], w.end[0]) + JUNCTION_SNAP,
+      minZ: Math.min(w.start[1], w.end[1]) - JUNCTION_SNAP,
+      maxZ: Math.max(w.start[1], w.end[1]) + JUNCTION_SNAP,
+    }),
+  )
+
   for (let i = 0; i < validWalls.length; i++) {
     const a = validWalls[i]!
+    const aBox = wallAabbs[i]!
     for (let j = i + 1; j < validWalls.length; j++) {
+      const bBox = wallAabbs[j]!
+      if (
+        aBox.maxX < bBox.minX ||
+        aBox.minX > bBox.maxX ||
+        aBox.maxZ < bBox.minZ ||
+        aBox.minZ > bBox.maxZ
+      ) {
+        continue
+      }
       const b = validWalls[j]!
 
       // 1) Segment-segment intersection with small endpoint tolerance
@@ -382,6 +403,7 @@ export function extractBoundedWallFaces(
   }
 
   const nodes2D: Array<{ x: number; z: number }> = []
+  const outgoing: number[][] = []
   const VERTEX_MERGE_EPS = 0.2
   const findOrAddVertex = (x: number, z: number): number => {
     for (let idx = 0; idx < nodes2D.length; idx++) {
@@ -389,24 +411,17 @@ export function extractBoundedWallFaces(
       if (Math.hypot(v.x - x, v.z - z) <= VERTEX_MERGE_EPS) return idx
     }
     nodes2D.push({ x, z })
+    outgoing.push([])
     return nodes2D.length - 1
-  }
-
-  for (let i = 0; i < validWalls.length; i++) {
-    const w = validWalls[i]!
-    for (const t of splits[i]!) {
-      findOrAddVertex(w.start[0] + w.ux * t, w.start[1] + w.uz * t)
-    }
   }
 
   type HalfEdge = { id: number; from: number; to: number; twin: number; angle: number }
   const halfEdges: HalfEdge[] = []
   const seenUndirected = new Set<string>()
-  const outgoing: number[][] = Array.from({ length: nodes2D.length }, () => [])
 
   for (let i = 0; i < validWalls.length; i++) {
     const w = validWalls[i]!
-    const ts = [...splits[i]!].sort((a, b) => a - b)
+    const ts = splits[i]!.sort((a, b) => a - b)
     let prevV = -1
     for (const t of ts) {
       const vIdx = findOrAddVertex(w.start[0] + w.ux * t, w.start[1] + w.uz * t)
@@ -445,6 +460,7 @@ export function extractBoundedWallFaces(
   }
 
   const faces: Vec2[][] = []
+  const faceAabbs: XzBounds2D[] = []
   if (halfEdges.length > 0) {
     const outIndex = new Int32Array(halfEdges.length)
     for (let v = 0; v < outgoing.length; v++) {
@@ -476,13 +492,22 @@ export function extractBoundedWallFaces(
       }
       if (cur !== i || poly.length < 3) continue
       let area2 = 0
+      let fMinX = Number.POSITIVE_INFINITY
+      let fMaxX = Number.NEGATIVE_INFINITY
+      let fMinZ = Number.POSITIVE_INFINITY
+      let fMaxZ = Number.NEGATIVE_INFINITY
       for (let k = 0; k < poly.length; k++) {
         const p1 = poly[k]!
         const p2 = poly[(k + 1) % poly.length]!
         area2 += p1[0] * p2[1] - p2[0] * p1[1]
+        if (p1[0] < fMinX) fMinX = p1[0]
+        if (p1[0] > fMaxX) fMaxX = p1[0]
+        if (p1[1] < fMinZ) fMinZ = p1[1]
+        if (p1[1] > fMaxZ) fMaxZ = p1[1]
       }
       if (area2 > 0.2) {
         faces.push(poly)
+        faceAabbs.push({ minX: fMinX, maxX: fMaxX, minZ: fMinZ, maxZ: fMaxZ })
       }
     }
   }
@@ -507,11 +532,35 @@ export function extractBoundedWallFaces(
       const mx = (w.start[0] + w.end[0]) / 2
       const mz = (w.start[1] + w.end[1]) / 2
       const probe = w.thicknessM / 2 + 0.2
-      const touchesFace = faces.some(
-        (face) =>
-          pointInPolygon2D(mx + w.nx * probe, mz + w.nz * probe, face) ||
-          pointInPolygon2D(mx - w.nx * probe, mz - w.nz * probe, face),
-      )
+      const pxPos = mx + w.nx * probe
+      const pzPos = mz + w.nz * probe
+      const pxNeg = mx - w.nx * probe
+      const pzNeg = mz - w.nz * probe
+      let touchesFace = false
+      for (let fi = 0; fi < faces.length; fi++) {
+        const fb = faceAabbs[fi]!
+        const face = faces[fi]!
+        if (
+          pxPos >= fb.minX &&
+          pxPos <= fb.maxX &&
+          pzPos >= fb.minZ &&
+          pzPos <= fb.maxZ &&
+          pointInPolygon2D(pxPos, pzPos, face)
+        ) {
+          touchesFace = true
+          break
+        }
+        if (
+          pxNeg >= fb.minX &&
+          pxNeg <= fb.maxX &&
+          pzNeg >= fb.minZ &&
+          pzNeg <= fb.maxZ &&
+          pointInPolygon2D(pxNeg, pzNeg, face)
+        ) {
+          touchesFace = true
+          break
+        }
+      }
       if (touchesFace) coveredWallLen += w.lengthM
     }
   }
@@ -562,23 +611,11 @@ export function isPointEnclosedByWalls(
   return true
 }
 
-/**
- * Extract base room/zone polygons on a level with NFD-normalized text, shoelace area/centroid,
- * and tight XZ bounds.
- */
-export function extractBaseRoomPolygons(
-  nodes: Readonly<Record<string, SceneNodeLike>>,
-  levelId?: string | null,
-  opts?: { readonly includeHidden?: boolean; readonly includeUnparented?: boolean },
+function buildBaseRoomPolygonsFromNodes(
+  roomNodes: readonly SceneNodeLike[],
 ): BaseRoomPolygon[] {
-  const includeHidden = opts?.includeHidden ?? false
-  const includeUnparented = opts?.includeUnparented ?? false
   const rooms: BaseRoomPolygon[] = []
-
-  for (const n of Object.values(nodes)) {
-    if (n.type !== 'zone' && n.type !== 'room') continue
-    if (!includeHidden && n.visible === false) continue
-    if (levelId && !belongsToLevel(nodes, n, levelId, { includeUnparented })) continue
+  for (const n of roomNodes) {
     if (!Array.isArray(n.polygon) || n.polygon.length < 3) continue
 
     const poly: Vec2[] = []
@@ -617,45 +654,95 @@ export function extractBaseRoomPolygons(
       bounds,
     })
   }
-
   return rooms
 }
 
 /**
- * Merge overlapping/adjacent 2D axis-aligned boxes transitively (fixed-point connected components)
- * so room iteration order `[A, C, B]` always merges into one unified envelope while genuinely
- * detached structures remain separate clusters.
+ * Extract base room/zone polygons on a level with NFD-normalized text, shoelace area/centroid,
+ * and tight XZ bounds.
+ */
+export function extractBaseRoomPolygons(
+  nodes: Readonly<Record<string, SceneNodeLike>>,
+  levelId?: string | null,
+  opts?: { readonly includeHidden?: boolean; readonly includeUnparented?: boolean },
+): BaseRoomPolygon[] {
+  const includeHidden = opts?.includeHidden ?? false
+  const includeUnparented = opts?.includeUnparented ?? false
+  const roomNodes: SceneNodeLike[] = []
+
+  for (const n of Object.values(nodes)) {
+    if (n.type !== 'zone' && n.type !== 'room') continue
+    if (!includeHidden && n.visible === false) continue
+    if (levelId && !belongsToLevel(nodes, n, levelId, { includeUnparented })) continue
+    roomNodes.push(n)
+  }
+
+  return buildBaseRoomPolygonsFromNodes(roomNodes)
+}
+
+/**
+ * Merge overlapping/adjacent 2D axis-aligned boxes transitively (O(K^2) connected-components
+ * closure) so room iteration order `[A, C, B]` always merges into one unified envelope while
+ * genuinely detached structures remain separate clusters.
  */
 function mergeConnectedBoxes(
   boxes: ReadonlyArray<{ minX: number; maxX: number; minZ: number; maxZ: number }>,
   gapToleranceM: number,
 ): Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> {
-  const clusters = boxes.map((b) => ({ ...b }))
-  let merged = true
-  while (merged) {
-    merged = false
-    for (let i = 0; i < clusters.length; i++) {
-      const a = clusters[i]!
-      for (let j = i + 1; j < clusters.length; j++) {
-        const b = clusters[j]!
+  const n = boxes.length
+  if (n <= 1) return boxes.map((b) => ({ ...b }))
+
+  const used = new Uint8Array(n)
+  const clusters: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = []
+
+  for (let i = 0; i < n; i++) {
+    if (used[i]) continue
+    used[i] = 1
+    const cur = { ...boxes[i]! }
+    let grew = true
+    while (grew) {
+      grew = false
+      for (let j = i + 1; j < n; j++) {
+        if (used[j]) continue
+        const b = boxes[j]!
         if (
-          a.minX <= b.maxX + gapToleranceM &&
-          a.maxX >= b.minX - gapToleranceM &&
-          a.minZ <= b.maxZ + gapToleranceM &&
-          a.maxZ >= b.minZ - gapToleranceM
+          cur.minX <= b.maxX + gapToleranceM &&
+          cur.maxX >= b.minX - gapToleranceM &&
+          cur.minZ <= b.maxZ + gapToleranceM &&
+          cur.maxZ >= b.minZ - gapToleranceM
         ) {
-          a.minX = Math.min(a.minX, b.minX)
-          a.maxX = Math.max(a.maxX, b.maxX)
-          a.minZ = Math.min(a.minZ, b.minZ)
-          a.maxZ = Math.max(a.maxZ, b.maxZ)
-          clusters.splice(j, 1)
-          merged = true
-          break
+          if (b.minX < cur.minX) cur.minX = b.minX
+          if (b.maxX > cur.maxX) cur.maxX = b.maxX
+          if (b.minZ < cur.minZ) cur.minZ = b.minZ
+          if (b.maxZ > cur.maxZ) cur.maxZ = b.maxZ
+          used[j] = 1
+          grew = true
         }
       }
-      if (merged) break
+      // Also fold any earlier completed cluster now overlapped by the grown bounding box
+      for (let k = clusters.length - 1; k >= 0; k--) {
+        const prev = clusters[k]!
+        if (
+          cur.minX <= prev.maxX + gapToleranceM &&
+          cur.maxX >= prev.minX - gapToleranceM &&
+          cur.minZ <= prev.maxZ + gapToleranceM &&
+          cur.maxZ >= prev.minZ - gapToleranceM
+        ) {
+          if (prev.minX < cur.minX) cur.minX = prev.minX
+          if (prev.maxX > cur.maxX) cur.maxX = prev.maxX
+          if (prev.minZ < cur.minZ) cur.minZ = prev.minZ
+          if (prev.maxZ > cur.maxZ) cur.maxZ = prev.maxZ
+          // O(1) swap-pop removal
+          const last = clusters.length - 1
+          if (k !== last) clusters[k] = clusters[last]!
+          clusters.pop()
+          grew = true
+        }
+      }
     }
+    clusters.push(cur)
   }
+
   return clusters
 }
 
@@ -725,23 +812,14 @@ export function computeLevelBounds(
   }
 }
 
-/**
- * Partition slabs and walls on a level into connected building footprint clusters.
- * Guarantees detached rooms/buildings on the same level never bridge empty yard.
- */
-export function clusterLevelFootprints(
+function clusterLevelFootprintsFromNodes(
   nodes: Readonly<Record<string, SceneNodeLike>>,
   levelId: string | null,
-  gapToleranceM = 0.35,
+  walls: readonly SceneNodeLike[],
+  slabs: readonly SceneNodeLike[],
+  gapToleranceM: number,
+  precomputedBounds?: XzBounds2D | null,
 ): FootprintCluster[] {
-  const levelNodes = Object.values(nodes).filter((n) => belongsToLevel(nodes, n, levelId))
-  const walls = levelNodes.filter(
-    (n) => n.type === 'wall' && n.visible !== false && Array.isArray(n.start) && Array.isArray(n.end),
-  )
-  const slabs = levelNodes.filter(
-    (n) => n.type === 'slab' && n.visible !== false && Array.isArray(n.polygon) && n.polygon.length >= 3,
-  )
-
   const slabBoxes: Array<{
     id: string
     minX: number
@@ -807,21 +885,28 @@ export function clusterLevelFootprints(
   )
 
   if (merged.length === 0) {
-    const b = computeLevelBounds(nodes, levelId)
-    if (!b || b.widthM <= 0.5 || b.depthM <= 0.5) return []
+    const b = precomputedBounds !== undefined ? precomputedBounds : computeLevelBounds(nodes, levelId)
+    if (!b) return []
+    const widthM = Math.max(0, b.maxX - b.minX)
+    const depthM = Math.max(0, b.maxZ - b.minZ)
+    if (widthM <= 0.5 || depthM <= 0.5) return []
+    const fallbackH =
+      'heightM' in b && typeof (b as LevelBounds).heightM === 'number'
+        ? (b as LevelBounds).heightM
+        : resolveLevelHeightM(nodes, levelId)
     const globalAvgH =
-      wallBoxes.length > 0 ? wallBoxes.reduce((s, w) => s + w.height, 0) / wallBoxes.length : b.heightM
+      wallBoxes.length > 0 ? wallBoxes.reduce((s, w) => s + w.height, 0) / wallBoxes.length : fallbackH
     return [
       {
         minX: b.minX,
         maxX: b.maxX,
         minZ: b.minZ,
         maxZ: b.maxZ,
-        widthM: b.widthM,
-        depthM: b.depthM,
-        areaSqM: b.widthM * b.depthM,
-        centerX: b.centerX,
-        centerZ: b.centerZ,
+        widthM,
+        depthM,
+        areaSqM: widthM * depthM,
+        centerX: (b.minX + b.maxX) / 2,
+        centerZ: (b.minZ + b.maxZ) / 2,
         avgWallHeightM: globalAvgH,
         baseElevationM: 0,
         slabIds: slabBoxes.map((s) => s.id),
@@ -886,6 +971,29 @@ export function clusterLevelFootprints(
 
   clusters.sort((a, b) => b.areaSqM - a.areaSqM || a.minX - b.minX || a.minZ - b.minZ)
   return clusters
+}
+
+/**
+ * Partition slabs and walls on a level into connected building footprint clusters.
+ * Guarantees detached rooms/buildings on the same level never bridge empty yard.
+ */
+export function clusterLevelFootprints(
+  nodes: Readonly<Record<string, SceneNodeLike>>,
+  levelId: string | null,
+  gapToleranceM = 0.35,
+): FootprintCluster[] {
+  const walls: SceneNodeLike[] = []
+  const slabs: SceneNodeLike[] = []
+  for (const n of Object.values(nodes)) {
+    if (n.visible === false) continue
+    if (!belongsToLevel(nodes, n, levelId)) continue
+    if (n.type === 'wall' && Array.isArray(n.start) && Array.isArray(n.end)) {
+      walls.push(n)
+    } else if (n.type === 'slab' && Array.isArray(n.polygon) && n.polygon.length >= 3) {
+      slabs.push(n)
+    }
+  }
+  return clusterLevelFootprintsFromNodes(nodes, levelId, walls, slabs, gapToleranceM)
 }
 
 /**
@@ -968,9 +1076,68 @@ export function compileLevelFootprint(
   const effectiveWalls = walls ?? extractCanonicalWalls(nodes, levelId)
   const { faces: boundedFaces, complete: boundedFacesComplete, aabb: wallAabb } =
     extractBoundedWallFaces(effectiveWalls)
-  const roomPolygons = extractBaseRoomPolygons(nodes, levelId)
-  const clusters = clusterLevelFootprints(nodes, levelId)
-  const levelBounds = computeLevelBounds(nodes, levelId)
+
+  // Single O(N) pass over nodes to gather visible rooms, walls, slabs, and XZ bounds
+  const roomNodes: SceneNodeLike[] = []
+  const visibleWallNodes: SceneNodeLike[] = []
+  const visibleSlabNodes: SceneNodeLike[] = []
+  let bMinX = Number.POSITIVE_INFINITY
+  let bMaxX = Number.NEGATIVE_INFINITY
+  let bMinZ = Number.POSITIVE_INFINITY
+  let bMaxZ = Number.NEGATIVE_INFINITY
+
+  for (const n of Object.values(nodes)) {
+    if (n.visible === false) continue
+    if (levelId && !belongsToLevel(nodes, n, levelId)) continue
+
+    if (n.type === 'zone' || n.type === 'room') {
+      roomNodes.push(n)
+    } else if (n.type === 'wall' && Array.isArray(n.start) && Array.isArray(n.end)) {
+      visibleWallNodes.push(n)
+      const sx = Number(n.start[0])
+      const sz = Number(n.start[1])
+      const ex = Number(n.end[0])
+      const ez = Number(n.end[1])
+      if (Number.isFinite(sx) && Number.isFinite(sz) && Number.isFinite(ex) && Number.isFinite(ez)) {
+        if (sx < bMinX) bMinX = sx
+        if (ex < bMinX) bMinX = ex
+        if (sx > bMaxX) bMaxX = sx
+        if (ex > bMaxX) bMaxX = ex
+        if (sz < bMinZ) bMinZ = sz
+        if (ez < bMinZ) bMinZ = ez
+        if (sz > bMaxZ) bMaxZ = sz
+        if (ez > bMaxZ) bMaxZ = ez
+      }
+    } else if (n.type === 'slab' && Array.isArray(n.polygon)) {
+      if (n.polygon.length >= 3) visibleSlabNodes.push(n)
+      for (const pt of n.polygon) {
+        if (!Array.isArray(pt) || pt.length < 2) continue
+        const x = Number(pt[0])
+        const z = Number(pt[1])
+        if (Number.isFinite(x) && Number.isFinite(z)) {
+          if (x < bMinX) bMinX = x
+          if (x > bMaxX) bMaxX = x
+          if (z < bMinZ) bMinZ = z
+          if (z > bMaxZ) bMaxZ = z
+        }
+      }
+    }
+  }
+
+  const levelBounds2D: XzBounds2D | null =
+    Number.isFinite(bMinX) && Number.isFinite(bMinZ)
+      ? { minX: bMinX, maxX: bMaxX, minZ: bMinZ, maxZ: bMaxZ }
+      : null
+
+  const roomPolygons = buildBaseRoomPolygonsFromNodes(roomNodes)
+  const clusters = clusterLevelFootprintsFromNodes(
+    nodes,
+    levelId,
+    visibleWallNodes,
+    visibleSlabNodes,
+    0.35,
+    levelBounds2D,
+  )
 
   const defaultExteriorPolys: readonly (readonly Vec2[])[] = roomPolygons
     .filter((r) => OUTDOOR_ZONE_RE.test(r.normalizedText))
@@ -979,14 +1146,17 @@ export function compileLevelFootprint(
     .filter((r) => !OUTDOOR_ZONE_RE.test(r.normalizedText))
     .map((r) => r.polygon)
 
-  let bounds: XzBounds2D | null = levelBounds
-    ? {
-        minX: levelBounds.minX,
-        maxX: levelBounds.maxX,
-        minZ: levelBounds.minZ,
-        maxZ: levelBounds.maxZ,
-      }
-    : wallAabb
+  const boundedFaceAabbs = boundedFaces.map((f) => polygonBounds2D(f))
+  const pointInAnyBoundedFace = (px: number, pz: number): boolean => {
+    for (let i = 0; i < boundedFaces.length; i++) {
+      const fb = boundedFaceAabbs[i]
+      if (fb && (px < fb.minX || px > fb.maxX || pz < fb.minZ || pz > fb.maxZ)) continue
+      if (pointInPolygon2D(px, pz, boundedFaces[i]!)) return true
+    }
+    return false
+  }
+
+  let bounds: XzBounds2D | null = levelBounds2D ?? wallAabb
   if (!bounds && roomPolygons.length > 0) {
     let minX = Number.POSITIVE_INFINITY
     let maxX = Number.NEGATIVE_INFINITY
@@ -1008,6 +1178,7 @@ export function compileLevelFootprint(
     pz: number,
     opts?: FootprintPointOptions,
   ): boolean => {
+    if (!Number.isFinite(px) || !Number.isFinite(pz)) return false
     const precedence = opts?.precedence ?? 'wall-first'
     const outdoorPolys = opts?.outdoorPolygons ?? defaultExteriorPolys
     const interiorPolys = opts?.interiorPolygons ?? defaultInteriorPolys
@@ -1029,9 +1200,9 @@ export function compileLevelFootprint(
           if (proj && proj.distM <= wallTol) return true
         }
         if (boundedFacesComplete) {
-          return boundedFaces.some((face) => pointInPolygon2D(px, pz, face))
+          return pointInAnyBoundedFace(px, pz)
         }
-        if (boundedFaces.length > 0 && boundedFaces.some((face) => pointInPolygon2D(px, pz, face))) {
+        if (boundedFaces.length > 0 && pointInAnyBoundedFace(px, pz)) {
           return true
         }
         return isPointEnclosedByWalls(px, pz, effectiveWalls)
@@ -1063,9 +1234,9 @@ export function compileLevelFootprint(
       return true
     }
     if (boundedFacesComplete) {
-      return boundedFaces.some((face) => pointInPolygon2D(px, pz, face))
+      return pointInAnyBoundedFace(px, pz)
     }
-    if (boundedFaces.length > 0 && boundedFaces.some((face) => pointInPolygon2D(px, pz, face))) {
+    if (boundedFaces.length > 0 && pointInAnyBoundedFace(px, pz)) {
       return true
     }
     if (isPointEnclosedByWalls(px, pz, effectiveWalls)) {
@@ -1087,16 +1258,20 @@ export function compileLevelFootprint(
     b: Vec3,
     opts?: FootprintSegmentOptions,
   ): boolean => {
+    if (!isVec3(a) || !isVec3(b)) return false
     const dx = b[0] - a[0]
     const dz = b[2] - a[2]
     const segLenXZ = Math.hypot(dx, dz)
-    const skipMargin = opts?.skipExteriorEndpointMarginM ?? 0
+    if (!Number.isFinite(segLenXZ)) return false
+    const rawSkip = opts?.skipExteriorEndpointMarginM
+    const skipMargin = typeof rawSkip === 'number' && Number.isFinite(rawSkip) ? rawSkip : 0
 
     if (skipMargin > 0) {
       if (segLenXZ < 0.25) return true
       const aInside = isPointInside(a[0], a[2], opts)
       const bInside = isPointInside(b[0], b[2], opts)
-      const stepM = opts?.stepM ?? 0.5
+      const rawStep = opts?.stepM
+      const stepM = typeof rawStep === 'number' && Number.isFinite(rawStep) ? rawStep : 0.5
       const steps = Math.max(2, Math.ceil(segLenXZ / Math.max(0.1, stepM)))
       for (let i = 1; i < steps; i++) {
         const t = i / steps
@@ -1110,7 +1285,8 @@ export function compileLevelFootprint(
     if (segLenXZ < 0.02) {
       return isPointInside(a[0], a[2], opts)
     }
-    const stepM = opts?.stepM ?? 0.35
+    const rawStep = opts?.stepM
+    const stepM = typeof rawStep === 'number' && Number.isFinite(rawStep) ? rawStep : 0.35
     const steps = Math.max(2, Math.min(64, Math.ceil(segLenXZ / Math.max(0.1, stepM))))
     for (let s = 0; s <= steps; s++) {
       const f = s / steps

@@ -396,25 +396,40 @@ function isHardClean(ev: PolylineEval): boolean {
 
 // ─── Dynamic Endpoint Splice Generation (Zero Graph Mutation) ────────────────
 
+type ScoredVertex = {
+  readonly v: CavityVertex
+  readonly dXZSq: number
+  readonly d3Sq: number
+}
+
 function selectCandidateSpliceVertices(
   pt: Vec3,
   graph: LegalCavityGraph,
   allowedBandSet: ReadonlySet<CavityBand>,
   expanded = false,
 ): readonly CavityVertex[] {
-  const allowed: CavityVertex[] = []
-  for (const v of graph.vertices) {
-    if (allowedBandSet.has(v.band)) allowed.push(v)
+  const scored: ScoredVertex[] = []
+  for (let i = 0; i < graph.vertices.length; i++) {
+    const v = graph.vertices[i]!
+    if (!allowedBandSet.has(v.band)) continue
+    const dx = v.pos[0] - pt[0]
+    const dy = v.pos[1] - pt[1]
+    const dz = v.pos[2] - pt[2]
+    const dXZSq = dx * dx + dz * dz
+    scored.push({ v, dXZSq, d3Sq: dXZSq + dy * dy })
   }
-  if (allowed.length === 0) return []
+  if (scored.length === 0) return []
 
-  const byXZ = [...allowed].sort(
-    (a, b) => distXZ(pt, a.pos) - distXZ(pt, b.pos) || dist3(pt, a.pos) - dist3(pt, b.pos) || a.id - b.id,
+  const byXZ = [...scored].sort(
+    (a, b) => a.dXZSq - b.dXZSq || a.d3Sq - b.d3Sq || a.v.id - b.v.id,
   )
-  const by3D = [...allowed].sort((a, b) => dist3(pt, a.pos) - dist3(pt, b.pos) || a.id - b.id)
+  const by3D = [...scored].sort((a, b) => a.d3Sq - b.d3Sq || a.v.id - b.v.id)
 
-  const minDistXZ = distXZ(pt, byXZ[0]!.pos)
+  const minDistXZ = Math.sqrt(byXZ[0]!.dXZSq)
   const localRadiusXZ = expanded ? Number.POSITIVE_INFINITY : Math.max(2.0, minDistXZ + 1.5)
+  const localRadiusXZSq = Number.isFinite(localRadiusXZ)
+    ? localRadiusXZ * localRadiusXZ
+    : Number.POSITIVE_INFINITY
   const maxXZCount = expanded ? 16 : 8
   const max3DCount = expanded ? 12 : 6
 
@@ -427,26 +442,35 @@ function selectCandidateSpliceVertices(
     }
   }
 
-  for (const v of byXZ) {
+  for (let i = 0; i < byXZ.length; i++) {
     if (picked.length >= maxXZCount) break
-    if (distXZ(pt, v.pos) <= localRadiusXZ || picked.length < 2) addVertex(v)
+    const s = byXZ[i]!
+    if (s.dXZSq <= localRadiusXZSq || picked.length < 2) addVertex(s.v)
   }
 
   let added3D = 0
-  for (const v of by3D) {
+  for (let i = 0; i < by3D.length; i++) {
     if (added3D >= max3DCount) break
-    if (distXZ(pt, v.pos) <= localRadiusXZ || picked.length < 2) {
-      addVertex(v)
+    const s = by3D[i]!
+    if (s.dXZSq <= localRadiusXZSq || picked.length < 2) {
+      addVertex(s.v)
       added3D++
     }
   }
 
-  const piers = byXZ.filter((v) => v.isRiserPier && distXZ(pt, v.pos) <= localRadiusXZ)
-  for (let i = 0; i < Math.min(4, piers.length); i++) addVertex(piers[i]!)
+  let addedPiers = 0
+  for (let i = 0; i < byXZ.length && addedPiers < 4; i++) {
+    const s = byXZ[i]!
+    if (s.v.isRiserPier && s.dXZSq <= localRadiusXZSq) {
+      addVertex(s.v)
+      addedPiers++
+    }
+  }
 
   // Ensure every allowed band present in the graph has its nearest vertex represented
   const perBandCounts = new Map<CavityBand, number>()
-  for (const v of byXZ) {
+  for (let i = 0; i < byXZ.length; i++) {
+    const v = byXZ[i]!.v
     const c = perBandCounts.get(v.band) ?? 0
     if (c < 1) {
       perBandCounts.set(v.band, 1)
@@ -561,14 +585,33 @@ function evaluateSpliceBatch(
     const b = role === 'enter' ? v.pos : endpoint
     const wall = v.wallId ? wallMap.get(v.wallId) : undefined
     const polylines = buildSpliceCandidatePolylines(a, b, role, ctx.mode, wall)
+    const seenKeys = new Set<string>()
+    const ranked: Array<{ readonly pts: Vec3[]; readonly rawLen: number }> = []
+    for (let pi = 0; pi < polylines.length; pi++) {
+      const compacted = compactPolyline(polylines[pi]!)
+      let key = ''
+      for (let qi = 0; qi < compacted.length; qi++) {
+        const p = compacted[qi]!
+        if (qi > 0) key += '|'
+        key += `${Math.round(p[0] * 10000)},${Math.round(p[1] * 10000)},${Math.round(p[2] * 10000)}`
+      }
+      if (seenKeys.has(key)) continue
+      seenKeys.add(key)
+      ranked.push({ pts: compacted, rawLen: polylineLengthM(compacted) })
+    }
+    ranked.sort((x, y) => x.rawLen - y.rawLen)
 
     let bestClean: PolylineEval | null = null
     let bestCleanScore = Number.POSITIVE_INFINITY
     let bestAny: PolylineEval | null = null
     let bestAnyScore = Number.POSITIVE_INFINITY
 
-    for (const poly of polylines) {
-      const ev = evaluatePolyline(poly, ctx, endpointExterior)
+    for (let ri = 0; ri < ranked.length; ri++) {
+      const cand = ranked[ri]!
+      if (bestClean !== null && cand.rawLen >= bestCleanScore - 1e-9) {
+        break
+      }
+      const ev = evaluatePolyline(cand.pts, ctx, endpointExterior)
       const baseScore = ev.lengthM + ev.internalBendDeg * BEND_COST_PER_DEG
       const totalScore = baseScore + evalPenalty(ev)
 
@@ -637,11 +680,11 @@ function resolveSharedDirectBand(
   mode: RoutingPhysicsMode,
 ): { readonly band: CavityBand; readonly isWall: boolean } | null {
   const hDist = distXZ(from, to)
+  const dy = Math.abs(to[1] - from[1])
   const isOrthogonalCompatible =
     mode !== 'orthogonal' ||
     hDist < 0.03 ||
-    Math.abs(to[0] - from[0]) < 0.03 ||
-    Math.abs(to[2] - from[2]) < 0.03
+    (dy < 0.03 && (Math.abs(to[0] - from[0]) < 0.03 || Math.abs(to[2] - from[2]) < 0.03))
 
   if (
     allowedBandSet.has('attic') &&
@@ -714,15 +757,28 @@ function resolveSharedDirectBand(
 
 // ─── Two-Pass Constrained A* Search ──────────────────────────────────────────
 
-type CachedEdgeEval = {
+const MAX_PARETO_LABELS_PER_STATE = 16
+
+type UndirectedEdgeEval = {
   readonly clashNodeIds: readonly string[]
   readonly openingHit: boolean
   readonly roofOk: boolean
   readonly footprintOk: boolean
-  readonly physicsHardOk: boolean
+  readonly undirectedPenalty: number
+  readonly undirectedHardClean: boolean
+  readonly fullEvaluated: boolean
+}
+
+type DirectedEdgeEval = {
   readonly dir: Vec3 | null
   readonly penalty: number
   readonly hardClean: boolean
+}
+
+type ParetoLabel = {
+  readonly g: number
+  readonly bendDeg: number
+  readonly seq: number
 }
 
 type SearchResult = {
@@ -741,7 +797,7 @@ function runConstrainedAStar(params: {
   readonly startSplices: readonly SpliceConnection[]
   readonly goalSplicesByVertex: ReadonlyMap<number, SpliceConnection>
   readonly directShortcut: { readonly eval: PolylineEval; readonly band: CavityBand; readonly isWall: boolean } | null
-  readonly edgeCache: Map<number, CachedEdgeEval>
+  readonly edgeCache: Map<number, UndirectedEdgeEval>
   readonly ctx: SegmentEvalContext
   readonly minWeightScale: number
   readonly allowDegraded: boolean
@@ -765,55 +821,132 @@ function runConstrainedAStar(params: {
   const START_ID = nVerts
   const GOAL_ID = nVerts + 1
   const preferWall = request.preferWallFollowing === true
-  const maxBendDeg = request.maxBendDegrees
+  const maxBendDeg =
+    typeof request.maxBendDegrees === 'number' && Number.isFinite(request.maxBendDegrees)
+      ? request.maxBendDegrees
+      : undefined
+  const usePareto = maxBendDeg !== undefined
+
+  // Skip redundant static opening/roof checks on compiled graph edges ONLY when
+  // `compileLegalCavityGraph` provably enforced an equal-or-stricter check on that edge kind (`OPT-K23-01` / `DEF-P4-01`).
+  const compiledWithinOpeningEnvelope =
+    typeof graph.compiledHalfXZ === 'number' &&
+    typeof graph.compiledHalfY === 'number' &&
+    ctx.clashParams.halfXZ <= graph.compiledHalfXZ + 1e-9 &&
+    ctx.halfY <= graph.compiledHalfY + 1e-9
+  const compiledWithinRoofEnvelope =
+    typeof graph.compiledHalfY === 'number' &&
+    typeof graph.compiledRoofClearanceM === 'number' &&
+    ctx.halfY <= graph.compiledHalfY + 1e-9 &&
+    ctx.roofClearanceM <= graph.compiledRoofClearanceM + 1e-9
 
   const wallFactorFor = (isWall: boolean): number =>
     preferWall ? (isWall ? 0.85 : 1.15) : 1.0
 
-  const getEdgeEval = (uId: number, edgeIdx: number, edge: CavityEdge): CachedEdgeEval => {
-    const cacheKey = uId * 4096 + edgeIdx
-    const existing = edgeCache.get(cacheKey)
-    if (existing) return existing
-
-    const u = graph.vertices[uId]!
-    const v = graph.vertices[edge.to]!
-    const hits = ctx.occupancy.segmentClashes(u.pos, v.pos, ctx.clashParams)
-    const clashSet = new Set<string>()
-    for (const obs of hits) {
-      clashSet.add(obs.nodeId)
-      ctx.encounteredObstacleIds.add(obs.nodeId)
+  const getEdgeEval = (
+    uId: number,
+    vId: number,
+    uPos: Vec3,
+    vPos: Vec3,
+    isWallEdge: boolean,
+    uBand: CavityBand,
+    vBand: CavityBand,
+  ): DirectedEdgeEval => {
+    const physicsHardOk = checkSegmentPhysicsOk(uPos, vPos, ctx)
+    if (!allowDegraded && !physicsHardOk) {
+      return { dir: null, penalty: PHYSICS_PENALTY, hardClean: false }
     }
-    const openingHit = segmentHitsAnyOpening(u.pos, v.pos, ctx.openingPrisms)
-    const roofOk = ctx.roofShell.isPathClearOfRoof([u.pos, v.pos], ctx.halfY, ctx.roofClearanceM)
-    const footprintOk = ctx.footprint.isSegmentInside(u.pos, v.pos)
-    const physicsHardOk = checkSegmentPhysicsOk(u.pos, v.pos, ctx)
 
-    let penalty = clashSet.size * CLASH_PENALTY
-    if (openingHit) penalty += OPENING_PENALTY
-    if (!roofOk) penalty += ROOF_PENALTY
-    if (!footprintOk) penalty += OUTDOOR_PENALTY
-    if (!physicsHardOk) penalty += PHYSICS_PENALTY
+    const cacheKey = uId < vId ? uId * nVerts + vId : vId * nVerts + uId
+    let uEval = edgeCache.get(cacheKey)
 
-    const evaluated: CachedEdgeEval = {
-      clashNodeIds: [...clashSet],
-      openingHit,
-      roofOk,
-      footprintOk,
-      physicsHardOk,
-      dir: unitDir(u.pos, v.pos),
-      penalty,
-      hardClean: clashSet.size === 0 && !openingHit && roofOk && footprintOk && physicsHardOk,
+    if (!uEval || (allowDegraded && !uEval.fullEvaluated)) {
+      const hits = ctx.occupancy.segmentClashes(uPos, vPos, ctx.clashParams)
+      const clashSet = new Set<string>()
+      for (let i = 0; i < hits.length; i++) {
+        const obs = hits[i]!
+        clashSet.add(obs.nodeId)
+        ctx.encounteredObstacleIds.add(obs.nodeId)
+      }
+
+      if (!allowDegraded && clashSet.size > 0) {
+        uEval = {
+          clashNodeIds: [...clashSet],
+          openingHit: false,
+          roofOk: true,
+          footprintOk: true,
+          undirectedPenalty: clashSet.size * CLASH_PENALTY,
+          undirectedHardClean: false,
+          fullEvaluated: false,
+        }
+        edgeCache.set(cacheKey, uEval)
+      } else {
+        const isSubFloorEdge =
+          uBand === 'under-slab' ||
+          uBand === 'crawlspace' ||
+          vBand === 'under-slab' ||
+          vBand === 'crawlspace'
+        const skipOpeningCheck = compiledWithinOpeningEnvelope && isWallEdge
+        const skipRoofCheck = compiledWithinRoofEnvelope && !isSubFloorEdge
+
+        let openingHit = false
+        let roofOk = true
+        let footprintOk = true
+        let fullEvaluated = true
+
+        if (!skipOpeningCheck) {
+          openingHit = segmentHitsAnyOpening(uPos, vPos, ctx.openingPrisms)
+        }
+        if (!allowDegraded && openingHit) {
+          fullEvaluated = false
+        } else {
+          if (!skipRoofCheck) {
+            roofOk = ctx.roofShell.isPathClearOfRoof([uPos, vPos], ctx.halfY, ctx.roofClearanceM)
+          }
+          if (!allowDegraded && !roofOk) {
+            fullEvaluated = false
+          } else {
+            footprintOk = ctx.footprint.isSegmentInside(uPos, vPos)
+          }
+        }
+
+        let undirectedPenalty = clashSet.size * CLASH_PENALTY
+        if (openingHit) undirectedPenalty += OPENING_PENALTY
+        if (!roofOk) undirectedPenalty += ROOF_PENALTY
+        if (!footprintOk) undirectedPenalty += OUTDOOR_PENALTY
+
+        uEval = {
+          clashNodeIds: [...clashSet],
+          openingHit,
+          roofOk,
+          footprintOk,
+          undirectedPenalty,
+          undirectedHardClean: clashSet.size === 0 && !openingHit && roofOk && footprintOk,
+          fullEvaluated,
+        }
+        edgeCache.set(cacheKey, uEval)
+      }
     }
-    edgeCache.set(cacheKey, evaluated)
-    return evaluated
+
+    const hardClean = uEval.undirectedHardClean && physicsHardOk
+    if (!allowDegraded && !hardClean) {
+      return { dir: null, penalty: uEval.undirectedPenalty, hardClean: false }
+    }
+
+    return {
+      dir: unitDir(uPos, vPos),
+      penalty: uEval.undirectedPenalty + (physicsHardOk ? 0 : PHYSICS_PENALTY),
+      hardClean,
+    }
   }
 
   const heap = new BinaryMinHeap()
   const bestG = new Map<number, number>()
+  const paretoLabels = new Map<number, ParetoLabel[]>()
   const parentState = new Map<
     number,
     {
-      readonly prevKey: number
+      readonly prevSeq: number
       readonly prevNode: number
       readonly points: readonly Vec3[]
       readonly band: CavityBand | null
@@ -821,13 +954,73 @@ function runConstrainedAStar(params: {
     }
   >()
 
-  let seq = 1
+  const tryAcceptLabel = (
+    stateKey: number,
+    gNext: number,
+    nextBend: number,
+    entrySeq: number,
+  ): boolean => {
+    if (!usePareto) {
+      const prevBest = bestG.get(stateKey)
+      if (prevBest !== undefined && gNext >= prevBest - 1e-9) return false
+      bestG.set(stateKey, gNext)
+      return true
+    }
+
+    let labels = paretoLabels.get(stateKey)
+    if (!labels) {
+      paretoLabels.set(stateKey, [{ g: gNext, bendDeg: nextBend, seq: entrySeq }])
+      return true
+    }
+
+    for (let i = 0; i < labels.length; i++) {
+      const L = labels[i]!
+      if (L.g <= gNext + 1e-9 && L.bendDeg <= nextBend + 1e-3) {
+        return false
+      }
+    }
+
+    const filtered: ParetoLabel[] = []
+    for (let i = 0; i < labels.length; i++) {
+      const L = labels[i]!
+      if (gNext <= L.g + 1e-9 && nextBend <= L.bendDeg + 1e-3) continue
+      filtered.push(L)
+    }
+
+    // Insert keeping ascending `g` (which implies strictly descending `bendDeg` on the Pareto frontier)
+    let insertIdx = filtered.length
+    for (let i = 0; i < filtered.length; i++) {
+      if (gNext < filtered[i]!.g) {
+        insertIdx = i
+        break
+      }
+    }
+    const candidate: ParetoLabel = { g: gNext, bendDeg: nextBend, seq: entrySeq }
+    filtered.splice(insertIdx, 0, candidate)
+
+    if (filtered.length > MAX_PARETO_LABELS_PER_STATE) {
+      const isExtreme = insertIdx === 0 || insertIdx === filtered.length - 1
+      if (!isExtreme) {
+        filtered.splice(insertIdx, 1)
+        paretoLabels.set(stateKey, filtered)
+        return false
+      }
+      // Preserve both lowest-g (0) and lowest-bend (last) extremes by evicting an interior label
+      filtered.splice(filtered.length - 2, 1)
+    }
+
+    paretoLabels.set(stateKey, filtered)
+    return true
+  }
+
+  let nextSeq = 1
+  const startSeq = 0
   const startKey = START_ID * DIR_BUCKETS
-  bestG.set(startKey, 0)
+  tryAcceptLabel(startKey, 0, 0, startSeq)
   heap.push({
     f: dist3(from, to) * minWeightScale,
     g: 0,
-    seq: seq++,
+    seq: startSeq,
     nodeId: START_ID,
     dirBucket: 0,
     dir: null,
@@ -835,15 +1028,29 @@ function runConstrainedAStar(params: {
     stateKey: startKey,
   })
 
-  let winningGoalKey: number | null = null
+  let winningGoalSeq: number | null = null
 
   while (heap.size > 0) {
     const cur = heap.pop()!
-    const recordedBest = bestG.get(cur.stateKey)
-    if (recordedBest !== undefined && cur.g > recordedBest + 1e-9) continue
+    if (!usePareto) {
+      const recordedBest = bestG.get(cur.stateKey)
+      if (recordedBest !== undefined && cur.g > recordedBest + 1e-9) continue
+    } else {
+      const labels = paretoLabels.get(cur.stateKey)
+      let active = false
+      if (labels) {
+        for (let i = 0; i < labels.length; i++) {
+          if (labels[i]!.seq === cur.seq) {
+            active = true
+            break
+          }
+        }
+      }
+      if (!active) continue
+    }
 
     if (cur.nodeId === GOAL_ID) {
-      winningGoalKey = cur.stateKey
+      winningGoalSeq = cur.seq
       break
     }
 
@@ -863,11 +1070,10 @@ function runConstrainedAStar(params: {
             bendExcessPen
           const bucket = dirToBucket(ev.lastDir)
           const nextKey = GOAL_ID * DIR_BUCKETS + bucket
-          const prevBest = bestG.get(nextKey)
-          if (prevBest === undefined || gNext < prevBest - 1e-9) {
-            bestG.set(nextKey, gNext)
-            parentState.set(nextKey, {
-              prevKey: cur.stateKey,
+          const entrySeq = nextSeq++
+          if (tryAcceptLabel(nextKey, gNext, bend, entrySeq)) {
+            parentState.set(entrySeq, {
+              prevSeq: cur.seq,
               prevNode: START_ID,
               points: ev.points,
               band: directShortcut.band,
@@ -875,7 +1081,7 @@ function runConstrainedAStar(params: {
             heap.push({
               f: gNext,
               g: gNext,
-              seq: seq++,
+              seq: entrySeq,
               nodeId: GOAL_ID,
               dirBucket: bucket,
               dir: ev.lastDir,
@@ -906,12 +1112,11 @@ function runConstrainedAStar(params: {
 
         const bucket = dirToBucket(ev.lastDir)
         const nextKey = splice.vertexId * DIR_BUCKETS + bucket
-        const prevBest = bestG.get(nextKey)
-        if (prevBest === undefined || gNext < prevBest - 1e-9) {
-          bestG.set(nextKey, gNext)
+        const entrySeq = nextSeq++
+        if (tryAcceptLabel(nextKey, gNext, bend, entrySeq)) {
           const v = graph.vertices[splice.vertexId]!
-          parentState.set(nextKey, {
-            prevKey: cur.stateKey,
+          parentState.set(entrySeq, {
+            prevSeq: cur.seq,
             prevNode: START_ID,
             points: ev.points,
             band: splice.band,
@@ -921,7 +1126,7 @@ function runConstrainedAStar(params: {
           heap.push({
             f: gNext + h,
             g: gNext,
-            seq: seq++,
+            seq: entrySeq,
             nodeId: splice.vertexId,
             dirBucket: bucket,
             dir: ev.lastDir,
@@ -957,11 +1162,10 @@ function runConstrainedAStar(params: {
             penalty
           const bucket = dirToBucket(ev.lastDir ?? cur.dir)
           const nextKey = GOAL_ID * DIR_BUCKETS + bucket
-          const prevBest = bestG.get(nextKey)
-          if (prevBest === undefined || gNext < prevBest - 1e-9) {
-            bestG.set(nextKey, gNext)
-            parentState.set(nextKey, {
-              prevKey: cur.stateKey,
+          const entrySeq = nextSeq++
+          if (tryAcceptLabel(nextKey, gNext, nextBend, entrySeq)) {
+            parentState.set(entrySeq, {
+              prevSeq: cur.seq,
               prevNode: cur.nodeId,
               points: ev.points,
               band: goalSplice.band,
@@ -970,7 +1174,7 @@ function runConstrainedAStar(params: {
             heap.push({
               f: gNext,
               g: gNext,
-              seq: seq++,
+              seq: entrySeq,
               nodeId: GOAL_ID,
               dirBucket: bucket,
               dir: ev.lastDir ?? cur.dir,
@@ -990,7 +1194,15 @@ function runConstrainedAStar(params: {
       const vVertex = graph.vertices[edge.to]
       if (!vVertex || !allowedBandSet.has(vVertex.band)) continue
 
-      const ev = getEdgeEval(cur.nodeId, ei, edge)
+      const ev = getEdgeEval(
+        cur.nodeId,
+        edge.to,
+        uVertex.pos,
+        vVertex.pos,
+        edge.isWallEdge,
+        uVertex.band,
+        vVertex.band,
+      )
       if (!allowDegraded && !ev.hardClean) continue
 
       const turn = turnAngleDeg(cur.dir, ev.dir)
@@ -1013,11 +1225,10 @@ function runConstrainedAStar(params: {
       const nextDir = ev.dir ?? cur.dir
       const bucket = dirToBucket(nextDir)
       const nextKey = edge.to * DIR_BUCKETS + bucket
-      const prevBest = bestG.get(nextKey)
-      if (prevBest === undefined || gNext < prevBest - 1e-9) {
-        bestG.set(nextKey, gNext)
-        parentState.set(nextKey, {
-          prevKey: cur.stateKey,
+      const entrySeq = nextSeq++
+      if (tryAcceptLabel(nextKey, gNext, nextBend, entrySeq)) {
+        parentState.set(entrySeq, {
+          prevSeq: cur.seq,
           prevNode: cur.nodeId,
           points: [uVertex.pos, vVertex.pos],
           band: edge.band,
@@ -1027,7 +1238,7 @@ function runConstrainedAStar(params: {
         heap.push({
           f: gNext + h,
           g: gNext,
-          seq: seq++,
+          seq: entrySeq,
           nodeId: edge.to,
           dirBucket: bucket,
           dir: nextDir,
@@ -1038,7 +1249,7 @@ function runConstrainedAStar(params: {
     }
   }
 
-  if (winningGoalKey === null) return null
+  if (winningGoalSeq === null) return null
 
   // Reconstruct waypoint polyline & band/wall annotations
   const segments: Array<{
@@ -1047,12 +1258,12 @@ function runConstrainedAStar(params: {
     readonly wallId?: string
   }> = []
 
-  let cursor = winningGoalKey
-  while (cursor !== startKey) {
-    const step = parentState.get(cursor)
+  let cursorSeq = winningGoalSeq
+  while (cursorSeq !== startSeq) {
+    const step = parentState.get(cursorSeq)
     if (!step) break
     segments.push({ points: step.points, band: step.band, wallId: step.wallId })
-    cursor = step.prevKey
+    cursorSeq = step.prevSeq
   }
   segments.reverse()
 
@@ -1100,45 +1311,146 @@ function applyLateralStagger(
   staggerM: number,
   wallMap: ReadonlyMap<string, CanonicalWall>,
   ctx: SegmentEvalContext,
+  maxBendDegrees: number | undefined,
 ): readonly Vec3[] {
-  if (!Number.isFinite(staggerM) || Math.abs(staggerM) < 1e-4 || rawPoints.length < 3) {
+  if (!Number.isFinite(staggerM) || Math.abs(staggerM) < 1e-4 || rawPoints.length < 2) {
     return rawPoints
   }
 
-  const baseEval = evaluatePolyline(rawPoints, ctx, true)
+  const firstPt = rawPoints[0]!
+  const lastPt = rawPoints[rawPoints.length - 1]!
+  const allowExteriorEndpointMargin =
+    !ctx.footprint.isPointInside(firstPt[0], firstPt[2]) ||
+    !ctx.footprint.isPointInside(lastPt[0], lastPt[2])
 
-  for (const sign of [1, -1]) {
-    const offset = staggerM * sign
-    const out: Vec3[] = [rawPoints[0]!]
-    let changed = false
+  // Determine the wall (if any) that each horizontal segment runs parallel along
+  const segCount = rawPoints.length - 1
+  const segWalls: Array<CanonicalWall | undefined> = new Array(segCount).fill(undefined)
+  let hasWallSeg = false
 
-    for (let i = 1; i < rawPoints.length - 1; i++) {
-      const pt = rawPoints[i]!
-      const wid = wallIdsByPoint[i]
-      const wall = wid ? wallMap.get(wid) : undefined
-      if (wall) {
-        const shifted: Vec3 = [pt[0] + wall.nx * offset, pt[1], pt[2] + wall.nz * offset]
-        const prev = out[out.length - 1]!
-        // Insert tiny perpendicular stub on transition from unstaggered start
-        if (i === 1 && distXZ(prev, pt) > 0.03) {
-          out.push(pt)
-        }
-        out.push(shifted)
-        changed = true
-      } else {
-        out.push(pt)
+  for (let k = 0; k < segCount; k++) {
+    const a = rawPoints[k]!
+    const b = rawPoints[k + 1]!
+    if (Math.abs(b[1] - a[1]) > 1e-3) continue
+    const hDist = distXZ(a, b)
+    if (hDist <= 1e-3) continue
+    const ux = (b[0] - a[0]) / hDist
+    const uz = (b[2] - a[2]) / hDist
+    const mx = (a[0] + b[0]) * 0.5
+    const mz = (a[2] + b[2]) * 0.5
+
+    const candIds = [wallIdsByPoint[k], wallIdsByPoint[k + 1]]
+    for (let ci = 0; ci < candIds.length; ci++) {
+      const wid = candIds[ci]
+      if (!wid) continue
+      const w = wallMap.get(wid)
+      if (!w) continue
+      const parallelDot = Math.abs(ux * w.ux + uz * w.uz)
+      if (parallelDot < 0.98) continue
+      const projT = (mx - w.start[0]) * w.ux + (mz - w.start[1]) * w.uz
+      const clampedT = Math.max(0, Math.min(w.lengthM, projT))
+      const px = w.start[0] + w.ux * clampedT
+      const pz = w.start[1] + w.uz * clampedT
+      if (Math.hypot(mx - px, mz - pz) <= w.thicknessM / 2 + 0.25) {
+        segWalls[k] = w
+        hasWallSeg = true
+        break
       }
     }
-    const last = rawPoints[rawPoints.length - 1]!
-    if (changed && wallIdsByPoint[rawPoints.length - 2]) {
-      out.push(rawPoints[rawPoints.length - 2]!)
-    }
-    out.push(last)
+  }
 
-    if (!changed) return rawPoints
+  if (!hasWallSeg) return rawPoints
+
+  // Orient each wall's primary normal toward the interior footprint so corners miter consistently
+  const wallNormalSign = new Map<string, number>()
+  const strictInteriorOpts = { precedence: 'room-first' as const, wallToleranceM: 0 }
+  for (let k = 0; k < segCount; k++) {
+    const w = segWalls[k]
+    if (!w || wallNormalSign.has(w.id)) continue
+    const midX = (w.start[0] + w.end[0]) * 0.5
+    const midZ = (w.start[1] + w.end[1]) * 0.5
+    const probeD = Math.max(0.15, w.thicknessM / 2 + 0.1)
+    const posIn = ctx.footprint.isPointInside(midX + w.nx * probeD, midZ + w.nz * probeD, strictInteriorOpts)
+    const negIn = ctx.footprint.isPointInside(midX - w.nx * probeD, midZ - w.nz * probeD, strictInteriorOpts)
+    wallNormalSign.set(w.id, negIn && !posIn ? -1 : 1)
+  }
+
+  const shiftedPt = (pt: Vec3, w: CanonicalWall, sign: number): Vec3 => {
+    const off = staggerM * sign * (wallNormalSign.get(w.id) ?? 1)
+    return [pt[0] + w.nx * off, pt[1], pt[2] + w.nz * off]
+  }
+
+  const baseEval = evaluatePolyline(rawPoints, ctx, allowExteriorEndpointMargin)
+
+  for (const sign of [1, -1]) {
+    const out: Vec3[] = [firstPt]
+    const firstWall = segWalls[0]
+    if (firstWall) {
+      out.push(shiftedPt(firstPt, firstWall, sign))
+    }
+
+    for (let k = 1; k < segCount; k++) {
+      const pt = rawPoints[k]!
+      const wPrev = segWalls[k - 1]
+      const wCur = segWalls[k]
+
+      if (!wPrev && !wCur) {
+        out.push(pt)
+      } else if (!wPrev && wCur) {
+        // Transition from unstaggered (e.g. vertical riser or open cavity) into staggered wall chase
+        out.push(pt)
+        out.push(shiftedPt(pt, wCur, sign))
+      } else if (wPrev && !wCur) {
+        // Transition from staggered wall chase back to unstaggered (vertical riser or open cavity)
+        out.push(shiftedPt(pt, wPrev, sign))
+        out.push(pt)
+      } else if (wPrev && wCur) {
+        if (wPrev.id === wCur.id) {
+          out.push(shiftedPt(pt, wCur, sign))
+        } else {
+          // Intersect the two shifted wall lines for a clean mitered corner
+          const sPrev = shiftedPt(pt, wPrev, sign)
+          const sCur = shiftedPt(pt, wCur, sign)
+          const denom = wPrev.ux * wCur.uz - wPrev.uz * wCur.ux
+          let mitered = false
+          if (Math.abs(denom) > 1e-3) {
+            const t = ((sCur[0] - sPrev[0]) * wCur.uz - (sCur[2] - sPrev[2]) * wCur.ux) / denom
+            const ix = sPrev[0] + wPrev.ux * t
+            const iz = sPrev[2] + wPrev.uz * t
+            if (Math.hypot(ix - pt[0], iz - pt[2]) <= Math.abs(staggerM) * 4 + 0.05) {
+              out.push([ix, pt[1], iz])
+              mitered = true
+            }
+          }
+          if (!mitered) {
+            if (distXZ(sPrev, sCur) < 1e-4) {
+              out.push(sCur)
+            } else {
+              out.push(sPrev)
+              out.push(pt)
+              out.push(sCur)
+            }
+          }
+        }
+      }
+    }
+
+    const lastWall = segWalls[segCount - 1]
+    if (lastWall) {
+      out.push(shiftedPt(lastPt, lastWall, sign))
+    }
+    out.push(lastPt)
 
     const compacted = compactPolyline(out)
-    const testEval = evaluatePolyline(compacted, ctx, true)
+    if (
+      maxBendDegrees !== undefined &&
+      Number.isFinite(maxBendDegrees) &&
+      countPathBendDegrees(compacted) > maxBendDegrees + 1e-2
+    ) {
+      continue
+    }
+
+    const testEval = evaluatePolyline(compacted, ctx, allowExteriorEndpointMargin)
     if (
       testEval.clashNodeIds.length <= baseEval.clashNodeIds.length &&
       testEval.openingHits <= baseEval.openingHits &&
@@ -1207,28 +1519,35 @@ function shapeEuclideanCavity(
   return compactPolyline(result)
 }
 
-function shapeGravitySlope(
-  rawPoints: readonly Vec3[],
-  minSlopeInPerFt: number,
-): { readonly path: Vec3[]; readonly slopeInPerFt: number | undefined } {
-  const pts = compactPolyline(rawPoints)
-  if (pts.length < 2) {
-    return { path: pts, slopeInPerFt: undefined }
-  }
-
-  const slopeRatio = Math.max(0, minSlopeInPerFt) / 12
+function buildGravitySlopedCandidate(
+  pts: readonly Vec3[],
+  slopeRatio: number,
+  remHorizM: Float64Array,
+  toY: number,
+  anchorToTargetStart: boolean,
+  hasHeadForTarget: boolean,
+): Vec3[] {
   const out: Vec3[] = [pts[0]!]
   let curY = pts[0]![1]
+  let startedHorizontal = false
 
   for (let i = 1; i < pts.length; i++) {
     const prev = out[out.length - 1]!
     const raw = pts[i]!
     const hDist = distXZ(prev, raw)
-    const isLast = i === pts.length - 1
+    const minTargetY = hasHeadForTarget ? toY + remHorizM[i]! * slopeRatio : Number.NEGATIVE_INFINITY
 
     if (hDist < 1e-4) {
-      // Pure vertical leg: strictly non-uphill (clamp <= curY)
-      const nextY = Math.min(curY, raw[1])
+      // Pure vertical leg: strictly non-uphill (clamp <= curY) and never overshoot below target head
+      let desiredY = raw[1]
+      if (hasHeadForTarget) {
+        if (anchorToTargetStart && !startedHorizontal && remHorizM[i]! > 1e-4) {
+          desiredY = Math.min(pts[0]![1], minTargetY)
+        } else {
+          desiredY = Math.max(desiredY, minTargetY)
+        }
+      }
+      const nextY = Math.min(curY, desiredY)
       if (curY - nextY > 1e-4) {
         out.push([raw[0], nextY, raw[2]])
         curY = nextY
@@ -1236,19 +1555,24 @@ function shapeGravitySlope(
       continue
     }
 
+    if (anchorToTargetStart && hasHeadForTarget && !startedHorizontal) {
+      const horizStartY = Math.min(curY, toY + remHorizM[i - 1]! * slopeRatio)
+      if (curY - horizStartY > 1e-4) {
+        out.push([prev[0], horizStartY, prev[2]])
+        curY = horizStartY
+      }
+    }
+    startedHorizontal = true
+
     // Horizontal (or sloped) leg: enforce strict monotonic fall `y(i) = y(i-1) - hDist * slopeRatio`
     const slopedY = curY - hDist * slopeRatio
+    const dropFloorY = hasHeadForTarget ? Math.max(raw[1], minTargetY) : raw[1]
 
-    if (isLast && raw[1] < slopedY - 0.02) {
-      // Maintain exact horizontal slope to `(raw.x, slopedY, raw.z)` then drop vertically into tie-in
+    if (dropFloorY < slopedY - 1e-4) {
+      // Honor sloped horizontal then drop vertically without overshooting below remaining slope head
       out.push([raw[0], slopedY, raw[2]])
-      out.push([raw[0], raw[1], raw[2]])
-      curY = raw[1]
-    } else if (raw[1] < slopedY - 1e-4) {
-      // Intermediate waypoint is lower than required slope: honor sloped horizontal then drop vertically
-      out.push([raw[0], slopedY, raw[2]])
-      out.push([raw[0], raw[1], raw[2]])
-      curY = raw[1]
+      out.push([raw[0], dropFloorY, raw[2]])
+      curY = dropFloorY
     } else {
       // Never go uphill: strictly enforce `slopedY`
       out.push([raw[0], slopedY, raw[2]])
@@ -1256,7 +1580,70 @@ function shapeGravitySlope(
     }
   }
 
-  const finalPts = out.length >= 2 ? compactPolyline(out) : [pts[0]!, [pts[pts.length - 1]![0], curY, pts[pts.length - 1]![2]] as Vec3]
+  return out.length >= 2
+    ? compactPolyline(out)
+    : [pts[0]!, [pts[pts.length - 1]![0], curY, pts[pts.length - 1]![2]] as Vec3]
+}
+
+function shapeGravitySlope(
+  rawPoints: readonly Vec3[],
+  minSlopeInPerFt: number,
+  ctx: SegmentEvalContext,
+  allowExteriorEndpointMargin: boolean,
+): { readonly path: Vec3[]; readonly slopeInPerFt: number | undefined } {
+  const pts = compactPolyline(rawPoints)
+  if (pts.length < 2) {
+    return { path: pts, slopeInPerFt: undefined }
+  }
+
+  const slopeRatio = Math.max(0, minSlopeInPerFt) / 12
+  const remHorizM = new Float64Array(pts.length)
+  for (let i = pts.length - 2; i >= 0; i--) {
+    remHorizM[i] = remHorizM[i + 1]! + distXZ(pts[i]!, pts[i + 1]!)
+  }
+
+  const totalInputHorizM = remHorizM[0]!
+  const fromY = pts[0]![1]
+  const toY = pts[pts.length - 1]![1]
+  const hasHeadForTarget =
+    totalInputHorizM > 1e-4 && fromY >= toY + totalInputHorizM * slopeRatio - 1e-6
+
+  let finalPts: Vec3[]
+  if (hasHeadForTarget) {
+    const targetAnchored = buildGravitySlopedCandidate(
+      pts,
+      slopeRatio,
+      remHorizM,
+      toY,
+      true,
+      true,
+    )
+    const trenchAnchored = buildGravitySlopedCandidate(
+      pts,
+      slopeRatio,
+      remHorizM,
+      toY,
+      false,
+      true,
+    )
+
+    const evalTarget = evaluatePolyline(targetAnchored, ctx, allowExteriorEndpointMargin)
+    const penTarget = evalPenalty(evalTarget)
+    const evalTrench = evaluatePolyline(trenchAnchored, ctx, allowExteriorEndpointMargin)
+    const penTrench = evalPenalty(evalTrench)
+
+    if (penTrench < penTarget) {
+      finalPts = trenchAnchored
+    } else if (penTarget < penTrench) {
+      finalPts = targetAnchored
+    } else {
+      finalPts =
+        evalTarget.lengthM <= evalTrench.lengthM + 1e-4 ? targetAnchored : trenchAnchored
+    }
+  } else {
+    finalPts = buildGravitySlopedCandidate(pts, slopeRatio, remHorizM, toY, false, false)
+    evaluatePolyline(finalPts, ctx, allowExteriorEndpointMargin)
+  }
 
   let totalHorizM = 0
   let totalHorizDropM = 0
@@ -1281,6 +1668,8 @@ function shapeNonDescendingVent(
   from: Vec3,
   to: Vec3,
   minHorizontalElevationM: number | undefined,
+  ctx: SegmentEvalContext,
+  allowExteriorEndpointMargin: boolean,
 ): Vec3[] {
   const pts = compactPolyline(rawPoints)
   if (pts.length < 2) return pts
@@ -1300,7 +1689,7 @@ function shapeNonDescendingVent(
 
     if (hDist < 1e-4) {
       // Pure vertical riser: strictly non-descending and clamped <= ceilingY
-      const targetY = isLast ? Math.max(curY, Math.min(raw[1], ceilingY)) : Math.max(curY, Math.min(raw[1], ceilingY))
+      const targetY = Math.max(curY, Math.min(raw[1], ceilingY))
       if (targetY > curY + 1e-4) {
         out.push([raw[0], targetY, raw[2]])
         curY = targetY
@@ -1328,7 +1717,11 @@ function shapeNonDescendingVent(
     }
   }
 
-  return compactPolyline(out)
+  const shaped = compactPolyline(out)
+  // Re-evaluate against openings, clashes, roof, and footprint so any violation introduced by
+  // clamping is recorded in obstacle diagnostics and verified by `finalizeRouteResult` (`BUG-K23-09`).
+  evaluatePolyline(shaped, ctx, allowExteriorEndpointMargin)
+  return shaped
 }
 
 function buildDisconnectedFallbackPath(
@@ -1451,15 +1844,23 @@ export function routeInLegalCavities(params: RouteInLegalCavitiesParams): Cavity
     })
   }
 
-  // Compute strictly admissible heuristic weight factor from graph edge weights
+  // Compute strictly admissible heuristic weight factor from graph edge weights (`OPT-K23-02`)
   let minBaseWeight = 1
-  for (let u = 0; u < graph.adjacency.length; u++) {
-    const edges = graph.adjacency[u]
-    if (!edges) continue
-    for (let e = 0; e < edges.length; e++) {
-      const w = edges[e]!.baseCostWeight
-      if (Number.isFinite(w) && w > 0 && w < minBaseWeight) {
-        minBaseWeight = w
+  if (
+    typeof graph.minBaseWeight === 'number' &&
+    Number.isFinite(graph.minBaseWeight) &&
+    graph.minBaseWeight > 0
+  ) {
+    minBaseWeight = graph.minBaseWeight
+  } else {
+    for (let u = 0; u < graph.adjacency.length; u++) {
+      const edges = graph.adjacency[u]
+      if (!edges) continue
+      for (let e = 0; e < edges.length; e++) {
+        const w = edges[e]!.baseCostWeight
+        if (Number.isFinite(w) && w > 0 && w < minBaseWeight) {
+          minBaseWeight = w
+        }
       }
     }
   }
@@ -1487,7 +1888,7 @@ export function routeInLegalCavities(params: RouteInLegalCavitiesParams): Cavity
   const goalSplicesByVertex = new Map<number, SpliceConnection>()
   for (const gs of goalSplices) goalSplicesByVertex.set(gs.vertexId, gs)
 
-  const edgeCache = new Map<number, CachedEdgeEval>()
+  const edgeCache = new Map<number, UndirectedEdgeEval>()
 
   // Pass 1: Hard-Free Constrained A*
   let searchResult = runConstrainedAStar({
@@ -1544,22 +1945,31 @@ export function routeInLegalCavities(params: RouteInLegalCavitiesParams): Cavity
   }
 
   // Physics-mode post-shaping
+  const hasExteriorEndpoint =
+    !footprint.isPointInside(from[0], from[2]) || !footprint.isPointInside(to[0], to[2])
   let shapedPath: readonly Vec3[] = compactPolyline(rawPath)
   let slopeInPerFt: number | undefined
 
   if (request.mode === 'orthogonal') {
     if (typeof request.lateralStaggerM === 'number' && Math.abs(request.lateralStaggerM) > 1e-4) {
-      shapedPath = applyLateralStagger(rawPath, wallIdsByPoint, request.lateralStaggerM, wallMap, ctx)
+      shapedPath = applyLateralStagger(
+        rawPath,
+        wallIdsByPoint,
+        request.lateralStaggerM,
+        wallMap,
+        ctx,
+        request.maxBendDegrees,
+      )
     }
     shapedPath = compactPolyline(shapedPath)
   } else if (request.mode === 'euclidean-cavity') {
     shapedPath = shapeEuclideanCavity(rawPath, vertexBands, ctx)
   } else if (request.mode === 'gravity-slope') {
-    const sloped = shapeGravitySlope(shapedPath, minSlopeInPerFt)
+    const sloped = shapeGravitySlope(shapedPath, minSlopeInPerFt, ctx, hasExteriorEndpoint)
     shapedPath = sloped.path
     slopeInPerFt = sloped.slopeInPerFt
   } else if (request.mode === 'non-descending-vent') {
-    shapedPath = shapeNonDescendingVent(shapedPath, from, to, minHorizY)
+    shapedPath = shapeNonDescendingVent(shapedPath, from, to, minHorizY, ctx, hasExteriorEndpoint)
   }
 
   // Ensure non-empty >=2-point rounded finite path
@@ -1638,18 +2048,92 @@ function finalizeRouteResult(params: {
 
   const openingHits = countPathOpeningPrismHits(path, openingPrisms, 0)
   const roofViolation = !roofShell.isPathClearOfRoof(path, halfY, roofClearanceM)
-  const outdoorVoidViolation = footprint.pathCrossesOutdoorVoid(path)
-  const ok =
-    clashObstacleIds.length === 0 &&
-    openingHits === 0 &&
-    !roofViolation &&
-    !outdoorVoidViolation
+
+  const sanitizedFrom = sanitizeVec3(request.from)
+  const sanitizedTo = sanitizeVec3(request.to)
+  const hasExteriorEndpoint =
+    !footprint.isPointInside(sanitizedFrom[0], sanitizedFrom[2]) ||
+    !footprint.isPointInside(sanitizedTo[0], sanitizedTo[2])
+  const outdoorVoidViolation = hasExteriorEndpoint
+    ? footprint.pathCrossesOutdoorVoid(path, { skipExteriorEndpointMarginM: 0.35 })
+    : footprint.pathCrossesOutdoorVoid(path)
 
   const lengthM = round4(polylineLengthM(path))
   const horizontalLengthM = round4(polylineHorizontalLengthM(path))
   const bendDegrees = round2(countPathBendDegrees(path))
   const { elbows90, elbows45 } = countPathElbows(path)
   const elbowCount = elbows90 + elbows45
+
+  const bendViolation =
+    typeof request.maxBendDegrees === 'number' &&
+    Number.isFinite(request.maxBendDegrees) &&
+    bendDegrees > request.maxBendDegrees + 1e-2
+
+  let physicsViolation = false
+  if (request.mode === 'gravity-slope' && path.length >= 2) {
+    const fromY = sanitizedFrom[1]
+    const toY = sanitizedTo[1]
+    const slopeRatio =
+      (typeof request.minSlopeInPerFt === 'number' &&
+      Number.isFinite(request.minSlopeInPerFt) &&
+      request.minSlopeInPerFt >= 0
+        ? request.minSlopeInPerFt
+        : DEFAULT_MIN_SLOPE_IN_PER_FT) / 12
+    if (toY > fromY + UPHILL_TOL_M) {
+      physicsViolation = true
+    }
+    let pathHorizM = 0
+    for (let i = 1; i < path.length; i++) {
+      const a = path[i - 1]!
+      const b = path[i]!
+      if (b[1] - a[1] > UPHILL_TOL_M) {
+        physicsViolation = true
+        break
+      }
+      pathHorizM += distXZ(a, b)
+    }
+    if (!physicsViolation && fromY >= toY + pathHorizM * slopeRatio - 1e-4) {
+      const lastPt = path[path.length - 1]!
+      if (Math.abs(lastPt[1] - toY) > 0.02) {
+        physicsViolation = true
+      }
+    }
+  } else if (request.mode === 'non-descending-vent' && path.length >= 2) {
+    const toY = sanitizedTo[1]
+    const minHorizY =
+      typeof request.minHorizontalElevationM === 'number' &&
+      Number.isFinite(request.minHorizontalElevationM)
+        ? request.minHorizontalElevationM
+        : undefined
+    for (let i = 1; i < path.length; i++) {
+      const a = path[i - 1]!
+      const b = path[i]!
+      if (b[1] - a[1] < -UPHILL_TOL_M) {
+        physicsViolation = true
+        break
+      }
+      if (minHorizY !== undefined && distXZ(a, b) > 0.01) {
+        if (a[1] < minHorizY - 1e-3 || b[1] < minHorizY - 1e-3) {
+          physicsViolation = true
+          break
+        }
+      }
+    }
+    if (!physicsViolation) {
+      const lastPt = path[path.length - 1]!
+      if (Math.abs(lastPt[1] - toY) > 0.02) {
+        physicsViolation = true
+      }
+    }
+  }
+
+  const ok =
+    clashObstacleIds.length === 0 &&
+    openingHits === 0 &&
+    !roofViolation &&
+    !outdoorVoidViolation &&
+    !bendViolation &&
+    !physicsViolation
 
   let reservationId: string | undefined
   if (request.reserveOnCommit === true && path.length >= 2) {

@@ -61,6 +61,8 @@ export type CompileCavityGraphOptions = {
   readonly plenumGridStepM?: number
   /** Include under-slab / crawlspace trench layer (ground story). Default: `true`. */
   readonly includeSubFloorLayer?: boolean
+  /** Band label assigned to the compiled sub-floor layer (`'under-slab'` or `'crawlspace'`). Default: `'under-slab'`. */
+  readonly subFloorBand?: 'under-slab' | 'crawlspace'
   /** Sub-floor trench elevation (meters, negative below finished floor). Default: `-0.35`. */
   readonly subFloorElevationM?: number
   /** Overhead attic elevation (meters above floor). Auto-derived from wallH & roof if omitted. */
@@ -83,6 +85,10 @@ export type LegalCavityGraph = {
   readonly ceilingPlenumY: number
   readonly atticY: number | null
   readonly subFloorY: number | null
+  readonly compiledHalfXZ?: number
+  readonly compiledHalfY?: number
+  readonly compiledRoofClearanceM?: number
+  readonly minBaseWeight?: number
 }
 
 export type CavityRouteRequest = {

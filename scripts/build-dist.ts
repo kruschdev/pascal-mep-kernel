@@ -19,9 +19,16 @@ const candidateEntrypoints = [
   'src/rules/index.ts',
 ]
 
-const entrypoints = candidateEntrypoints
-  .map((p) => path.join(rootDir, p))
-  .filter((p) => fs.existsSync(p))
+const missingEntrypoints = candidateEntrypoints.filter((p) => !fs.existsSync(path.join(rootDir, p)))
+if (missingEntrypoints.length > 0) {
+  console.error('Build failed: missing required entrypoint(s):')
+  for (const missing of missingEntrypoints) {
+    console.error(`  - ${missing}`)
+  }
+  process.exit(1)
+}
+
+const entrypoints = candidateEntrypoints.map((p) => path.join(rootDir, p))
 
 const result = await Bun.build({
   entrypoints,
@@ -39,18 +46,23 @@ if (!result.success) {
   process.exit(1)
 }
 
-const tscBin = [
-  path.join(rootDir, 'node_modules', '.bin', 'tsc'),
-  path.join(rootDir, '..', 'pascal-plugin-hvac', 'node_modules', '.bin', 'tsc'),
-].find((p) => fs.existsSync(p))
+const localTscBin = path.join(rootDir, 'node_modules', '.bin', 'tsc')
+const globalTscBin = Bun.which('tsc')
+const tscCmd: string[] | null = fs.existsSync(localTscBin)
+  ? [localTscBin]
+  : globalTscBin
+    ? [globalTscBin]
+    : Bun.which('bunx')
+      ? [Bun.which('bunx')!, 'tsc']
+      : null
 
-if (!tscBin) {
-  console.error('Could not locate tsc binary for declaration emit.')
+if (!tscCmd) {
+  console.error('Could not locate tsc binary (checked local node_modules/.bin/tsc, PATH tsc, and bunx).')
   process.exit(1)
 }
 
 const tscProc = Bun.spawnSync(
-  [tscBin, '-p', path.join(rootDir, 'tsconfig.build.json')],
+  [...tscCmd, '-p', path.join(rootDir, 'tsconfig.build.json')],
   { cwd: rootDir, stdout: 'inherit', stderr: 'inherit' },
 )
 if (tscProc.exitCode !== 0) {

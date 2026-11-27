@@ -20,14 +20,14 @@ import {
   type Vec3,
   type XzBounds2D,
   extractNodeYawRad,
+  isVec3,
 } from '../types'
 import {
-  areLevelsInSameBuilding,
   belongsToLevel,
   compareLevelsVertically,
   isGroundOrLowestWalledLevel,
   isHighestWalledLevelInBuilding,
-  levelHasWalls,
+  resolveNodeLevelId,
 } from './levels'
 
 export type RoofSegmentKind =
@@ -210,27 +210,121 @@ function resolveSegmentRiseAndSlope(
   return { riseM: halfRun * slopeTan, effSlopeTan: slopeTan }
 }
 
-/**
- * Determine whether a wall-less roof level should be adopted onto `targetLevelId`
- * (the highest walled level in the same building at or below `roofLevel`).
- */
-export function shouldAdoptWallLessRoofLevel(
+type WallSeg2D = {
+  readonly sx: number
+  readonly sz: number
+  readonly ex: number
+  readonly ez: number
+}
+
+type RoofAdoptionContext = {
+  readonly levels: readonly SceneNodeLike[]
+  readonly buildingByLevelId: ReadonlyMap<string, string | null>
+  readonly walledLevelIds: ReadonlySet<string>
+  readonly wallsByLevelId: ReadonlyMap<string, readonly WallSeg2D[]>
+}
+
+function sameBuildingId(bA: string | null, bB: string | null): boolean {
+  if (bA && bB && bA !== bB) return false
+  return true
+}
+
+function buildRoofAdoptionContext(
   nodes: Readonly<Record<string, SceneNodeLike>>,
+): RoofAdoptionContext {
+  const levels: SceneNodeLike[] = []
+  const buildingByChildLevel = new Map<string, string>()
+  const walledLevelIds = new Set<string>()
+  const wallsByLevelId = new Map<string, WallSeg2D[]>()
+
+  for (const n of Object.values(nodes)) {
+    if (n.type === 'level') {
+      levels.push(n)
+    } else if (n.type === 'building' && Array.isArray(n.children)) {
+      for (const cid of n.children) {
+        if (!buildingByChildLevel.has(cid)) {
+          buildingByChildLevel.set(cid, n.id)
+        }
+      }
+    } else if (n.type === 'wall' && n.visible !== false) {
+      const lid = resolveNodeLevelId(nodes, n, { allowDanglingParentId: false })
+      if (!lid) continue
+      walledLevelIds.add(lid)
+      if (!Array.isArray(n.start) || !Array.isArray(n.end)) continue
+      const sx = Number(n.start[0])
+      const sz = Number(n.start[1])
+      const ex = Number(n.end[0])
+      const ez = Number(n.end[1])
+      if (!Number.isFinite(sx) || !Number.isFinite(sz) || !Number.isFinite(ex) || !Number.isFinite(ez)) {
+        continue
+      }
+      let list = wallsByLevelId.get(lid)
+      if (!list) {
+        list = []
+        wallsByLevelId.set(lid, list)
+      }
+      list.push({ sx, sz, ex, ez })
+    }
+  }
+
+  const buildingByLevelId = new Map<string, string | null>()
+  for (const lvl of levels) {
+    let bId: string | null = null
+    if (typeof lvl.parentId === 'string' && lvl.parentId.length > 0) {
+      const p = nodes[lvl.parentId]
+      if (p?.type === 'building') {
+        bId = p.id
+      }
+    }
+    if (bId === null) {
+      const viaChild = buildingByChildLevel.get(lvl.id)
+      if (viaChild !== undefined) {
+        bId = viaChild
+      } else if (typeof lvl.parentId === 'string' && lvl.parentId.length > 0) {
+        bId = lvl.parentId
+      }
+    }
+    buildingByLevelId.set(lvl.id, bId)
+  }
+
+  return { levels, buildingByLevelId, walledLevelIds, wallsByLevelId }
+}
+
+function resolveBuildingForLevelFromContext(
+  nodes: Readonly<Record<string, SceneNodeLike>>,
+  ctx: RoofAdoptionContext,
+  level: SceneNodeLike,
+): string | null {
+  if (ctx.buildingByLevelId.has(level.id)) {
+    return ctx.buildingByLevelId.get(level.id) ?? null
+  }
+  if (typeof level.parentId === 'string' && level.parentId.length > 0) {
+    const p = nodes[level.parentId]
+    if (p?.type === 'building') return p.id
+    return level.parentId
+  }
+  return null
+}
+
+function shouldAdoptWallLessRoofLevelWithContext(
+  nodes: Readonly<Record<string, SceneNodeLike>>,
+  ctx: RoofAdoptionContext,
   targetLevelId: string,
   roofLevel: SceneNodeLike,
 ): boolean {
   const targetLevel = nodes[targetLevelId]
   if (!targetLevel) return false
-  if (!areLevelsInSameBuilding(nodes, targetLevel, roofLevel)) return false
-  if (levelHasWalls(nodes, roofLevel.id, false)) return false
+  const targetBuilding = resolveBuildingForLevelFromContext(nodes, ctx, targetLevel)
+  const roofBuilding = resolveBuildingForLevelFromContext(nodes, ctx, roofLevel)
+  if (!sameBuildingId(targetBuilding, roofBuilding)) return false
+  if (ctx.walledLevelIds.has(roofLevel.id)) return false
 
-  const siblingWalledLevels = Object.values(nodes)
+  const siblingWalledLevels = ctx.levels
     .filter(
       (n) =>
-        n.type === 'level' &&
         n.id !== roofLevel.id &&
-        areLevelsInSameBuilding(nodes, roofLevel, n) &&
-        levelHasWalls(nodes, n.id, false),
+        ctx.walledLevelIds.has(n.id) &&
+        sameBuildingId(roofBuilding, ctx.buildingByLevelId.get(n.id) ?? null),
     )
     .sort(compareLevelsVertically)
 
@@ -240,6 +334,74 @@ export function shouldAdoptWallLessRoofLevel(
   const hostLevel =
     belowRoof.length > 0 ? belowRoof[belowRoof.length - 1]! : siblingWalledLevels[siblingWalledLevels.length - 1]!
   return hostLevel.id === targetLevelId
+}
+
+function shouldAdoptRoofSegmentOntoLevelWithContext(
+  nodes: Readonly<Record<string, SceneNodeLike>>,
+  ctx: RoofAdoptionContext,
+  targetLevelId: string,
+  roofLevel: SceneNodeLike,
+  segCenterX: number,
+  segCenterZ: number,
+  halfX: number,
+  halfZ: number,
+): boolean {
+  const targetLevel = nodes[targetLevelId]
+  if (!targetLevel) return false
+  const targetBuilding = resolveBuildingForLevelFromContext(nodes, ctx, targetLevel)
+  const roofBuilding = resolveBuildingForLevelFromContext(nodes, ctx, roofLevel)
+  if (!sameBuildingId(targetBuilding, roofBuilding)) return false
+  if (ctx.walledLevelIds.has(roofLevel.id)) return false
+
+  const siblingWalledLevels = ctx.levels
+    .filter(
+      (n) =>
+        n.id !== roofLevel.id &&
+        ctx.walledLevelIds.has(n.id) &&
+        sameBuildingId(roofBuilding, ctx.buildingByLevelId.get(n.id) ?? null),
+    )
+    .sort(compareLevelsVertically)
+
+  if (siblingWalledLevels.length === 0) return false
+
+  const belowRoof = siblingWalledLevels.filter((l) => compareLevelsVertically(l, roofLevel) <= 0)
+  const candidates = belowRoof.length > 0 ? belowRoof : siblingWalledLevels
+
+  const minX = segCenterX - halfX - ADOPTION_WALL_PAD_M
+  const maxX = segCenterX + halfX + ADOPTION_WALL_PAD_M
+  const minZ = segCenterZ - halfZ - ADOPTION_WALL_PAD_M
+  const maxZ = segCenterZ + halfZ + ADOPTION_WALL_PAD_M
+
+  const overlapping = candidates.filter((lvl) => {
+    const levelWalls = ctx.wallsByLevelId.get(lvl.id)
+    if (!levelWalls || levelWalls.length === 0) return false
+    for (let i = 0; i < levelWalls.length; i++) {
+      const w = levelWalls[i]!
+      if (segmentIntersectsAabb2D(w.sx, w.sz, w.ex, w.ez, minX, maxX, minZ, maxZ)) {
+        return true
+      }
+    }
+    return false
+  })
+
+  if (overlapping.length > 0) {
+    return overlapping[overlapping.length - 1]!.id === targetLevelId
+  }
+  const hostLevel = candidates[candidates.length - 1]!
+  return hostLevel.id === targetLevelId
+}
+
+/**
+ * Determine whether a wall-less roof level should be adopted onto `targetLevelId`
+ * (the highest walled level in the same building at or below `roofLevel`).
+ */
+export function shouldAdoptWallLessRoofLevel(
+  nodes: Readonly<Record<string, SceneNodeLike>>,
+  targetLevelId: string,
+  roofLevel: SceneNodeLike,
+): boolean {
+  const ctx = buildRoofAdoptionContext(nodes)
+  return shouldAdoptWallLessRoofLevelWithContext(nodes, ctx, targetLevelId, roofLevel)
 }
 
 /**
@@ -259,53 +421,17 @@ export function shouldAdoptRoofSegmentOntoLevel(
   halfX: number,
   halfZ: number,
 ): boolean {
-  const targetLevel = nodes[targetLevelId]
-  if (!targetLevel) return false
-  if (!areLevelsInSameBuilding(nodes, targetLevel, roofLevel)) return false
-  if (levelHasWalls(nodes, roofLevel.id, false)) return false
-
-  const allValues = Object.values(nodes)
-  const siblingWalledLevels = allValues
-    .filter(
-      (n) =>
-        n.type === 'level' &&
-        n.id !== roofLevel.id &&
-        areLevelsInSameBuilding(nodes, roofLevel, n) &&
-        levelHasWalls(nodes, n.id, false),
-    )
-    .sort(compareLevelsVertically)
-
-  if (siblingWalledLevels.length === 0) return false
-
-  const belowRoof = siblingWalledLevels.filter((l) => compareLevelsVertically(l, roofLevel) <= 0)
-  const candidates = belowRoof.length > 0 ? belowRoof : siblingWalledLevels
-
-  const minX = segCenterX - halfX - ADOPTION_WALL_PAD_M
-  const maxX = segCenterX + halfX + ADOPTION_WALL_PAD_M
-  const minZ = segCenterZ - halfZ - ADOPTION_WALL_PAD_M
-  const maxZ = segCenterZ + halfZ + ADOPTION_WALL_PAD_M
-
-  const overlapping = candidates.filter((lvl) =>
-    allValues.some((w) => {
-      if (w.type !== 'wall' || w.visible === false || !Array.isArray(w.start) || !Array.isArray(w.end)) {
-        return false
-      }
-      if (!belongsToLevel(nodes, w, lvl.id)) return false
-      const sx = Number(w.start[0])
-      const sz = Number(w.start[1])
-      const ex = Number(w.end[0])
-      const ez = Number(w.end[1])
-      if (!Number.isFinite(sx) || !Number.isFinite(sz) || !Number.isFinite(ex) || !Number.isFinite(ez)) {
-        return false
-      }
-      return segmentIntersectsAabb2D(sx, sz, ex, ez, minX, maxX, minZ, maxZ)
-    }),
+  const ctx = buildRoofAdoptionContext(nodes)
+  return shouldAdoptRoofSegmentOntoLevelWithContext(
+    nodes,
+    ctx,
+    targetLevelId,
+    roofLevel,
+    segCenterX,
+    segCenterZ,
+    halfX,
+    halfZ,
   )
-
-  if (overlapping.length > 0) {
-    return overlapping[overlapping.length - 1]!.id === targetLevelId
-  }
-  return shouldAdoptWallLessRoofLevel(nodes, targetLevelId, roofLevel)
 }
 
 /**
@@ -318,6 +444,7 @@ export function evaluateRoofSegmentSurfaceY(
   wz: number,
   opts: { readonly clampOverhangToEave?: boolean; readonly footprintPadM?: number } = {},
 ): number | null {
+  if (!Number.isFinite(wx) || !Number.isFinite(wz)) return null
   const clampOverhangToEave = opts.clampOverhangToEave ?? false
   const padM =
     typeof opts.footprintPadM === 'number' && Number.isFinite(opts.footprintPadM) && opts.footprintPadM >= 0
@@ -396,8 +523,12 @@ export function extractCanonicalRoofSegments(
   const includeHidden = opts.includeHidden ?? false
   const levelBaseY = typeof opts.levelBaseY === 'number' && Number.isFinite(opts.levelBaseY) ? opts.levelBaseY : 0
   const safeWallHeightM = Number.isFinite(wallHeightM) ? wallHeightM : 2.7
-  const isLowestOrGround = isGroundOrLowestWalledLevel(nodes, levelId)
+  const isLowestOrGround = isGroundOrLowestWalledLevel(nodes, levelId, {
+    excludeBasements: true,
+    includeHiddenWalls: includeHidden,
+  })
 
+  let adoptionCtx: RoofAdoptionContext | null = null
   const segments: CanonicalRoofSegment[] = []
 
   for (const node of Object.values(nodes)) {
@@ -461,11 +592,25 @@ export function extractCanonicalRoofSegments(
     } else if (enclosingLevelNode?.id === levelId || danglingLevelId === levelId) {
       belongsHere = true
     } else if (enclosingLevelNode !== null) {
+      if (!adoptionCtx) {
+        adoptionCtx = buildRoofAdoptionContext(nodes)
+      }
       const absCos = Math.abs(Math.cos(yaw))
       const absSin = Math.abs(Math.sin(yaw))
       const halfX = (width * absCos + depth * absSin) / 2
       const halfZ = (width * absSin + depth * absCos) / 2
-      if (shouldAdoptRoofSegmentOntoLevel(nodes, levelId, enclosingLevelNode, px, pz, halfX, halfZ)) {
+      if (
+        shouldAdoptRoofSegmentOntoLevelWithContext(
+          nodes,
+          adoptionCtx,
+          levelId,
+          enclosingLevelNode,
+          px,
+          pz,
+          halfX,
+          halfZ,
+        )
+      ) {
         belongsHere = true
         adoptedFromWallLessLevel = true
       }
@@ -501,10 +646,13 @@ export function extractCanonicalRoofSegments(
 
     // Upper-level wing roofs directly parented to a walled upper story at py <= 0.05 seat at
     // `levelBaseY + segWallH` (top of the lower story's walls), never double-adding `wallHeightM`.
+    // Roofs adopted from a wall-less upper roof story have `py` relative to that upper story's
+    // floor (= top of `levelId`'s walls), so `py > 0.05` adds to `levelBaseY + safeWallHeightM`.
     const isDirectUpperWingRoof = !adoptedFromWallLessLevel && !isLowestOrGround && py <= 0.05
-    const eaveY =
-      py > 0.05
-        ? py + segWallH
+    const eaveY = adoptedFromWallLessLevel
+      ? levelBaseY + safeWallHeightM + (py > 0.05 ? py : 0) + segWallH
+      : py > 0.05
+        ? levelBaseY + py + segWallH
         : isDirectUpperWingRoof
           ? levelBaseY + segWallH
           : levelBaseY + safeWallHeightM + segWallH
@@ -673,7 +821,7 @@ export function compileLevelRoofShell(
     hasRoofAbove && isHighestWalled && !isFlatRoof && syntheticSlope > 1e-4 && fallbackBounds !== null
 
   const syntheticGableY = (x: number, z: number): number => {
-    if (!allowSyntheticGable) return baseEaveY
+    if (!allowSyntheticGable || !Number.isFinite(x) || !Number.isFinite(z)) return baseEaveY
     const distFromRidge = Math.abs((ridgeAlongX ? z : x) - ridgeCenter)
     const riseM = Math.max(0, halfSpan - distFromRidge) * syntheticSlope
     return baseEaveY + riseM
@@ -707,6 +855,7 @@ export function compileLevelRoofShell(
   }
 
   const roofEnvelopeY = (x: number, z: number): number => {
+    if (!Number.isFinite(x) || !Number.isFinite(z)) return baseEaveY
     const explicitY = roofSurfaceY(x, z)
     if (explicitY !== null) return explicitY
     if (allowSyntheticGable) return syntheticGableY(x, z)
@@ -714,6 +863,14 @@ export function compileLevelRoofShell(
   }
 
   const minRoofYOverAabb = (minX: number, maxX: number, minZ: number, maxZ: number): number => {
+    if (
+      !Number.isFinite(minX) ||
+      !Number.isFinite(maxX) ||
+      !Number.isFinite(minZ) ||
+      !Number.isFinite(maxZ)
+    ) {
+      return baseEaveY
+    }
     const x0 = Math.min(minX, maxX)
     const x1 = Math.max(minX, maxX)
     const z0 = Math.min(minZ, maxZ)
@@ -734,7 +891,11 @@ export function compileLevelRoofShell(
   }
 
   const isPathClearOfRoof = (path: readonly Vec3[], halfV: number, clearanceM = 0.14): boolean => {
-    if (!hasRoofAbove || path.length === 0) return true
+    if (path.length === 0) return true
+    for (let i = 0; i < path.length; i++) {
+      if (!isVec3(path[i])) return false
+    }
+    if (!hasRoofAbove) return true
     const safeHalfV = Number.isFinite(halfV) ? Math.max(0, halfV) : 0
     const safeClearance = Number.isFinite(clearanceM) ? clearanceM : 0.14
     const topOffset = safeHalfV + safeClearance
@@ -748,6 +909,7 @@ export function compileLevelRoofShell(
       const a = path[i]!
       const b = path[i + 1]!
       const segLen = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2])
+      if (!Number.isFinite(segLen)) return false
       const steps = Math.max(1, Math.ceil(segLen / PATH_SAMPLE_STEP_M))
       for (let s = 0; s <= steps; s++) {
         const t = s / steps
@@ -764,6 +926,7 @@ export function compileLevelRoofShell(
 
   const safeGableCorridorHalfWidth = (y: number, clearanceM = 0.08): number | null => {
     if (!hasRoofAbove) return null
+    if (!Number.isFinite(y)) return 0
     if (isFlatRoof) return 0
     const safeClearance = Number.isFinite(clearanceM) ? clearanceM : 0.08
 

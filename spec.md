@@ -77,19 +77,22 @@ projects/pascal-mep-kernel/
     │   └── occupancy.ts         # Unified TradeOccupancyGrid, exact OBB clash, resolveMepRunExtents
     ├── router/
     │   ├── index.ts             # Public Layer 2 router exports
+    │   ├── types.ts             # Shared Layer 2 cavity graph & route request/result contracts
     │   ├── cavity-graph.ts      # compileLegalCavityGraph (stud bays, overhead plenums, under-slab trenches)
     │   └── shortest-path.ts     # Constrained A*/Dijkstra (orthogonal, euclidean, gravity-slope, non-descending-vent)
     ├── rules/
     │   ├── index.ts             # Public Layer 3 declarative rule engine exports
-    │   ├── schema.ts            # DeclarativeRule, RuleViolation, CandidateCheckResult
-    │   └── evaluator.ts         # evaluatePlacementCandidate, filterLegalCandidates, evaluateDeclarativeRules
+    │   ├── schema.ts            # DeclarativeRule, RuleViolation, CandidateEvaluationResult (alias: CandidateCheckResult)
+    │   └── evaluator.ts         # evaluatePlacementCandidate, filterLegalCandidates, evaluateDeclarativeRules, validateRuleTable
     └── __tests__/
-        ├── anatomy-levels-roof.test.ts
+        ├── anatomy-levels.test.ts
+        ├── anatomy-roof.test.ts
         ├── anatomy-openings-footprint.test.ts
         ├── anatomy-occupancy.test.ts
         ├── router-cavity-graph.test.ts
         ├── router-shortest-path.test.ts
-        └── rules-evaluator.test.ts
+        ├── rules-evaluator.test.ts
+        └── audit-fix-rules.test.ts
 ```
 
 ### 3.1 Layer 1 Contracts (`src/types.ts` & `src/anatomy/*`)
@@ -230,10 +233,14 @@ export type RoutingPhysicsMode =
 
 export type LegalCavityGraph = {
   readonly levelId: string | null
+  readonly levelHeightM: number
   readonly vertices: readonly CavityVertex[]
   readonly adjacency: readonly (readonly CavityEdge[])[]
   readonly wallRiserPiers: ReadonlyMap<string, readonly WallRiserPier[]>
   readonly bandsPresent: ReadonlySet<CavityBand>
+  readonly ceilingPlenumY: number
+  readonly atticY: number | null
+  readonly subFloorY: number | null
 }
 
 export type CavityRouteRequest = {
@@ -253,6 +260,7 @@ export type CavityRouteRequest = {
   readonly lateralStaggerM?: number
   readonly reserveOnCommit?: boolean
   readonly runId?: string
+  readonly ignoreObstacleNodeIds?: ReadonlySet<string>
 }
 
 export type CavityRouteResult = {
@@ -299,6 +307,14 @@ export type DeclarativeRule<TParams extends Record<string, unknown> = Record<str
   readonly params: TParams
   readonly placementMarginM?: number // Non-negative cushion used ONLY during candidate placement
 }
+
+export type CandidateEvaluationResult = {
+  readonly legal: boolean
+  readonly violations: readonly RuleViolation[]
+}
+
+/** Alias preserving spec §3 naming parity (`CON-K23-03`). */
+export type CandidateCheckResult = CandidateEvaluationResult
 
 export type RuleEvaluationSummary = {
   readonly ok: boolean

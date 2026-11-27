@@ -699,12 +699,19 @@ function evaluateRoutingConstraint(
     candidate.slopeInPerFt !== undefined &&
     Number.isFinite(candidate.slopeInPerFt)
   ) {
-    if (candidate.slopeInPerFt < params.minSlopeInPerFt) {
+    const slopeMarginInPerFt = clampNonNegativeMargin(params.placementSlopeMarginInPerFt)
+    const effMinSlope = resolveThreshold(
+      params.minSlopeInPerFt,
+      slopeMarginInPerFt,
+      'min',
+      mode,
+    )
+    if (candidate.slopeInPerFt < effMinSlope) {
       violations.push(
         makeViolation(
           rule,
           candidate,
-          `${systemToken} slope ${round3(candidate.slopeInPerFt)} in/ft is below minimum ${round3(params.minSlopeInPerFt)} in/ft (${rule.codeRef}).`,
+          `${systemToken} slope ${round3(candidate.slopeInPerFt)} in/ft is below minimum ${round3(effMinSlope)} in/ft (${rule.codeRef}).`,
         ),
       )
     }
@@ -909,7 +916,17 @@ function evaluateWindSeismicThreshold(
   }
 
   if (candidate.bearingIn !== undefined && Number.isFinite(candidate.bearingIn)) {
-    const effMinBearing = resolveThreshold(params.minBearingToleranceIn, marginIn, 'min', mode)
+    let effMinBearing: number
+    if (params.minBearingLengthIn !== undefined && Number.isFinite(params.minBearingLengthIn)) {
+      const baseMinBearingIn = Math.max(0, params.minBearingLengthIn)
+      const toleranceIn = clampNonNegativeMargin(params.minBearingToleranceIn)
+      effMinBearing =
+        mode === 'audit'
+          ? Math.max(0, baseMinBearingIn - toleranceIn)
+          : resolveThreshold(baseMinBearingIn, marginIn, 'min', mode)
+    } else {
+      effMinBearing = resolveThreshold(params.minBearingToleranceIn, marginIn, 'min', mode)
+    }
     if (candidate.bearingIn < effMinBearing) {
       violations.push(
         makeViolation(
@@ -1090,6 +1107,29 @@ export function validateRuleTable(rules: readonly DeclarativeRule[]): RuleTableV
         if (!Number.isFinite(rule.params.minHorizontalM) || rule.params.minHorizontalM < 0) {
           errors.push(`${label}: minHorizontalM must be a finite number >= 0.`)
         }
+        if (
+          rule.params.minVerticalM !== undefined &&
+          (!Number.isFinite(rule.params.minVerticalM) || rule.params.minVerticalM < 0)
+        ) {
+          errors.push(`${label}: minVerticalM must be a finite number >= 0.`)
+        }
+        if (
+          rule.params.maxVerticalM !== undefined &&
+          (!Number.isFinite(rule.params.maxVerticalM) || rule.params.maxVerticalM < 0)
+        ) {
+          errors.push(`${label}: maxVerticalM must be a finite number >= 0.`)
+        }
+        if (
+          rule.params.minVerticalM !== undefined &&
+          rule.params.maxVerticalM !== undefined &&
+          Number.isFinite(rule.params.minVerticalM) &&
+          Number.isFinite(rule.params.maxVerticalM) &&
+          rule.params.minVerticalM > rule.params.maxVerticalM
+        ) {
+          errors.push(
+            `${label}: minVerticalM (${rule.params.minVerticalM}) cannot exceed maxVerticalM (${rule.params.maxVerticalM}).`,
+          )
+        }
         if (rule.params.verticalBandM) {
           const [low, high] = rule.params.verticalBandM
           if (!Number.isFinite(low) || !Number.isFinite(high) || low > high) {
@@ -1102,15 +1142,51 @@ export function validateRuleTable(rules: readonly DeclarativeRule[]): RuleTableV
         if (!Number.isFinite(rule.params.trimClearanceM) || rule.params.trimClearanceM < 0) {
           errors.push(`${label}: trimClearanceM must be a finite number >= 0.`)
         }
+        if (
+          rule.params.floorToCeilingSillThresholdM !== undefined &&
+          (!Number.isFinite(rule.params.floorToCeilingSillThresholdM) ||
+            rule.params.floorToCeilingSillThresholdM < 0)
+        ) {
+          errors.push(`${label}: floorToCeilingSillThresholdM must be a finite number >= 0.`)
+        }
         break
       }
       case 'elevation-band': {
+        if (rule.params.minYM !== undefined && !Number.isFinite(rule.params.minYM)) {
+          errors.push(`${label}: minYM must be a finite number.`)
+        }
+        if (rule.params.maxYM !== undefined && !Number.isFinite(rule.params.maxYM)) {
+          errors.push(`${label}: maxYM must be a finite number.`)
+        }
         if (
           rule.params.minYM !== undefined &&
           rule.params.maxYM !== undefined &&
+          Number.isFinite(rule.params.minYM) &&
+          Number.isFinite(rule.params.maxYM) &&
           rule.params.minYM > rule.params.maxYM
         ) {
           errors.push(`${label}: minYM (${rule.params.minYM}) cannot exceed maxYM (${rule.params.maxYM}).`)
+        }
+        if (
+          rule.params.minAboveFloodRimM !== undefined &&
+          (!Number.isFinite(rule.params.minAboveFloodRimM) || rule.params.minAboveFloodRimM < 0)
+        ) {
+          errors.push(`${label}: minAboveFloodRimM must be a finite number >= 0.`)
+        }
+        if (
+          rule.params.maxHandleHeightM !== undefined &&
+          (!Number.isFinite(rule.params.maxHandleHeightM) || rule.params.maxHandleHeightM <= 0)
+        ) {
+          errors.push(`${label}: maxHandleHeightM must be a finite number > 0.`)
+        }
+        if (rule.params.roofMarginM !== undefined && !Number.isFinite(rule.params.roofMarginM)) {
+          errors.push(`${label}: roofMarginM must be a finite number.`)
+        }
+        if (
+          rule.params.atticThresholdOffsetM !== undefined &&
+          !Number.isFinite(rule.params.atticThresholdOffsetM)
+        ) {
+          errors.push(`${label}: atticThresholdOffsetM must be a finite number.`)
         }
         break
       }
@@ -1124,6 +1200,29 @@ export function validateRuleTable(rules: readonly DeclarativeRule[]): RuleTableV
           rule.params.heightM < 0
         ) {
           errors.push(`${label}: widthM, depthM, and heightM must be finite numbers >= 0.`)
+        }
+        if (
+          rule.params.dedicatedOverheadHeightM !== undefined &&
+          (!Number.isFinite(rule.params.dedicatedOverheadHeightM) ||
+            rule.params.dedicatedOverheadHeightM < 0)
+        ) {
+          errors.push(`${label}: dedicatedOverheadHeightM must be a finite number >= 0.`)
+        }
+        break
+      }
+      case 'routing-constraint': {
+        const optionalNonNegFields: ReadonlyArray<readonly [string, number | undefined]> = [
+          ['maxBendDegrees', rule.params.maxBendDegrees],
+          ['minSlopeInPerFt', rule.params.minSlopeInPerFt],
+          ['placementSlopeMarginInPerFt', rule.params.placementSlopeMarginInPerFt],
+          ['maxEffectiveLengthFt', rule.params.maxEffectiveLengthFt],
+          ['maxLengthFtWithoutCleanout', rule.params.maxLengthFtWithoutCleanout],
+          ['minNominalSizeIn', rule.params.minNominalSizeIn],
+        ]
+        for (const [field, val] of optionalNonNegFields) {
+          if (val !== undefined && (!Number.isFinite(val) || val < 0)) {
+            errors.push(`${label}: ${field} must be a finite number >= 0.`)
+          }
         }
         break
       }
@@ -1152,11 +1251,16 @@ export function validateRuleTable(rules: readonly DeclarativeRule[]): RuleTableV
         if (nums.some((n) => !Number.isFinite(n) || n < 0)) {
           errors.push(`${label}: wind-seismic-threshold numeric limits must be finite numbers >= 0.`)
         }
+        if (
+          rule.params.minBearingLengthIn !== undefined &&
+          (!Number.isFinite(rule.params.minBearingLengthIn) || rule.params.minBearingLengthIn < 0)
+        ) {
+          errors.push(`${label}: minBearingLengthIn must be a finite number >= 0.`)
+        }
         break
       }
       case 'prohibited-zone':
       case 'material-policy':
-      case 'routing-constraint':
         break
       default: {
         const _exhaustive: never = rule

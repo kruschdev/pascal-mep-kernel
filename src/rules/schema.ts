@@ -125,6 +125,12 @@ export type RoutingConstraintParams = {
   readonly targetSystems: readonly string[]
   readonly maxBendDegrees?: number
   readonly minSlopeInPerFt?: number
+  /**
+   * Optional non-negative slope cushion (in/ft) applied ONLY during `'placement'` mode so
+   * generated runs enforce `slopeInPerFt >= minSlopeInPerFt + placementSlopeMarginInPerFt`
+   * in honest `in/ft` units (`INV-MEP-08`).
+   */
+  readonly placementSlopeMarginInPerFt?: number
   readonly maxEffectiveLengthFt?: number
   readonly maxLengthFtWithoutCleanout?: number
   readonly minNominalSizeIn?: number
@@ -155,6 +161,12 @@ export type WindSeismicThresholdParams = {
   readonly sillBoltSeismicCategories: readonly string[]
   readonly minFootingWidthIn: number
   readonly minBearingToleranceIn: number
+  /**
+   * Optional statutory minimum bearing length in inches (e.g., `1.5` per IRC R502.6).
+   * When set, `'audit'` mode allows `Math.max(0, minBearingLengthIn - minBearingToleranceIn)`
+   * while `'placement'` mode requires `minBearingLengthIn + marginIn` (`INV-MEP-08`).
+   */
+  readonly minBearingLengthIn?: number
 }
 
 export type WindSeismicThresholdRule = DeclarativeRuleBase & {
@@ -245,6 +257,9 @@ export type CandidateEvaluationResult = {
   readonly legal: boolean
   readonly violations: readonly RuleViolation[]
 }
+
+/** Backwards-compatible alias for `CandidateEvaluationResult` (`CON-K23-03`). */
+export type CandidateCheckResult = CandidateEvaluationResult
 
 export type RuleEvaluationSummary = {
   readonly ok: boolean

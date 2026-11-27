@@ -7,12 +7,13 @@
  * and cross-trade spatial occupancy grid.
  */
 
-import type { OrientedPrismY, SceneNodeLike, TradeId } from '../types'
+import type { OrientedPrismY, SceneNodeLike } from '../types'
 import {
   type BaseRoomPolygon,
   type BoundedWallFacesResult,
   type FootprintCluster,
   type FootprintPointOptions,
+  type FootprintPrecedence,
   type FootprintSegmentOptions,
   type LevelBounds,
   type LevelFootprintModel,
@@ -129,6 +130,7 @@ export type {
   FootprintCluster,
   LevelBounds,
   BoundedWallFacesResult,
+  FootprintPrecedence,
   FootprintPointOptions,
   FootprintSegmentOptions,
   LevelFootprintModel,
@@ -215,11 +217,15 @@ export type BuildingAnatomy = {
   readonly getFootprint: (levelId: string | null) => LevelFootprintModel
   readonly createOccupancyGrid: (
     levelId: string | null,
-    opts: { readonly forTrade: TradeId } & Omit<ExtractTradeOccupancyOptions, 'forTrade'>,
+    opts: ExtractTradeOccupancyOptions,
   ) => TradeOccupancyGrid
 }
 
 const anatomyCache = new WeakMap<Readonly<Record<string, SceneNodeLike>>, BuildingAnatomy>()
+
+function encodeLevelCacheKey(levelId: string | null): string {
+  return levelId === null ? 'all:' : `lvl:${JSON.stringify(levelId)}`
+}
 
 /**
  * Compile (or retrieve WeakMap-cached) authoritative `BuildingAnatomy` for a Pascal scene graph.
@@ -233,7 +239,7 @@ export function compileBuildingAnatomy(
   const levels = Object.values(nodes)
     .filter((n) => n.type === 'level')
     .sort(compareLevelsVertically)
-  const levelIds = levels.map((l) => l.id)
+  const levelIds = Object.freeze(levels.map((l) => l.id))
 
   const heightCache = new Map<string, number>()
   const wallCache = new Map<string, readonly CanonicalWall[]>()
@@ -242,7 +248,7 @@ export function compileBuildingAnatomy(
   const footprintCache = new Map<string, LevelFootprintModel>()
 
   const getLevelHeightM = (levelId: string | null, opts?: ResolveLevelHeightOptions): number => {
-    const key = `${levelId ?? '__all__'}|${opts?.minClampM ?? ''}|${opts?.defaultHeightM ?? ''}|${opts?.includeHiddenWalls ? 1 : 0}|${opts?.includeUnparentedWalls ? 1 : 0}`
+    const key = `${encodeLevelCacheKey(levelId)}|${opts?.minClampM ?? ''}|${opts?.defaultHeightM ?? ''}|${opts?.includeHiddenWalls ? 1 : 0}|${opts?.includeUnparentedWalls ? 1 : 0}`
     let val = heightCache.get(key)
     if (val === undefined) {
       val = resolveLevelHeightM(nodes, levelId, opts)
@@ -255,59 +261,81 @@ export function compileBuildingAnatomy(
     levelId: string | null,
     opts?: ExtractCanonicalWallsOptions,
   ): readonly CanonicalWall[] => {
-    const key = `${levelId ?? '__all__'}|${opts?.includeHidden ? 1 : 0}|${opts?.includeUnparented ? 1 : 0}|${opts?.minLengthM ?? ''}|${opts?.defaultWallHeightM ?? ''}`
+    const key = `${encodeLevelCacheKey(levelId)}|${opts?.includeHidden ? 1 : 0}|${opts?.includeUnparented ? 1 : 0}|${opts?.minLengthM ?? ''}|${opts?.defaultWallHeightM ?? ''}`
     let val = wallCache.get(key)
     if (!val) {
-      val = extractCanonicalWalls(nodes, levelId, opts)
+      const extracted = extractCanonicalWalls(nodes, levelId, opts)
+      for (const wall of extracted) {
+        Object.freeze(wall.openings)
+      }
+      val = Object.freeze(extracted)
       wallCache.set(key, val)
     }
     return val
   }
 
   const getOpeningPrisms = (levelId: string | null): readonly TaggedOpeningPrism[] => {
-    const key = levelId ?? '__all__'
+    const key = encodeLevelCacheKey(levelId)
     let val = prismCache.get(key)
     if (!val) {
-      val = extractLevelOpeningPrisms(getWalls(levelId))
+      val = Object.freeze(extractLevelOpeningPrisms(getWalls(levelId)))
       prismCache.set(key, val)
     }
     return val
   }
 
-  const getRoofShell = (levelId: string | null, opts?: CompileRoofShellOptions): LevelRoofShell => {
-    const wallH = getLevelHeightM(levelId)
-    const key = `${levelId ?? '__all__'}|${opts?.includeHidden ? 1 : 0}|${opts?.clampOverhangToEave === false ? 0 : 1}|${opts?.footprintPadM ?? ''}|${opts?.fallbackPitchRiseOver12 ?? ''}|${opts?.levelBaseY ?? ''}|${opts?.wallBounds ? `${opts.wallBounds.minX},${opts.wallBounds.maxX},${opts.wallBounds.minZ},${opts.wallBounds.maxZ}` : ''}`
-    let val = roofCache.get(key)
+  const getFootprint = (levelId: string | null): LevelFootprintModel => {
+    const key = encodeLevelCacheKey(levelId)
+    let val = footprintCache.get(key)
     if (!val) {
-      const fp = opts?.wallBounds ? null : getFootprint(levelId)
-      val = compileLevelRoofShell(nodes, levelId, wallH, {
-        ...opts,
-        wallBounds: opts?.wallBounds ?? fp?.bounds ?? null,
-      })
-      roofCache.set(key, val)
+      const fp = compileLevelFootprint(nodes, levelId, getWalls(levelId))
+      Object.freeze(fp.boundedFaces)
+      Object.freeze(fp.roomPolygons)
+      for (const cluster of fp.clusters) {
+        Object.freeze(cluster.slabIds)
+        Object.freeze(cluster.wallIds)
+      }
+      Object.freeze(fp.clusters)
+      val = Object.freeze(fp)
+      footprintCache.set(key, val)
     }
     return val
   }
 
-  const getFootprint = (levelId: string | null): LevelFootprintModel => {
-    const key = levelId ?? '__all__'
-    let val = footprintCache.get(key)
+  const getRoofShell = (levelId: string | null, opts?: CompileRoofShellOptions): LevelRoofShell => {
+    const includeHidden = opts?.includeHidden ?? false
+    const wallH = getLevelHeightM(levelId, includeHidden ? { includeHiddenWalls: true } : undefined)
+    const key = `${encodeLevelCacheKey(levelId)}|${includeHidden ? 1 : 0}|${opts?.clampOverhangToEave ? 1 : 0}|${opts?.footprintPadM ?? ''}|${opts?.fallbackPitchRiseOver12 ?? ''}|${opts?.levelBaseY ?? ''}|${opts?.wallBounds ? `${opts.wallBounds.minX},${opts.wallBounds.maxX},${opts.wallBounds.minZ},${opts.wallBounds.maxZ}` : ''}`
+    let val = roofCache.get(key)
     if (!val) {
-      val = compileLevelFootprint(nodes, levelId, getWalls(levelId))
-      footprintCache.set(key, val)
+      // When `includeHidden` is true and no explicit `wallBounds` were provided, omit `wallBounds`
+      // so `compileLevelRoofShell` computes bounds including hidden walls instead of reusing
+      // visible-only `getFootprint(levelId).bounds`.
+      const resolvedWallBounds = opts?.wallBounds
+        ? opts.wallBounds
+        : includeHidden
+          ? null
+          : (getFootprint(levelId).bounds ?? null)
+      const shell = compileLevelRoofShell(nodes, levelId, wallH, {
+        ...opts,
+        wallBounds: resolvedWallBounds,
+      })
+      Object.freeze(shell.segments)
+      val = Object.freeze(shell)
+      roofCache.set(key, val)
     }
     return val
   }
 
   const createOccupancyGrid = (
     levelId: string | null,
-    opts: { readonly forTrade: TradeId } & Omit<ExtractTradeOccupancyOptions, 'forTrade'>,
+    opts: ExtractTradeOccupancyOptions,
   ): TradeOccupancyGrid => {
     const obstacles = extractTradeOccupancyObstacles(nodes, levelId, opts)
     return new TradeOccupancyGrid(obstacles)
   }
 
-  const anatomy: BuildingAnatomy = {
+  const anatomy: BuildingAnatomy = Object.freeze({
     nodes,
     levelIds,
     getLevelHeightM,
@@ -316,7 +344,7 @@ export function compileBuildingAnatomy(
     getRoofShell,
     getFootprint,
     createOccupancyGrid,
-  }
+  })
 
   anatomyCache.set(nodes, anatomy)
   return anatomy
