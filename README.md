@@ -4,12 +4,12 @@
 [![npm version](https://img.shields.io/npm/v/@kruschdev/pascal-mep-kernel?color=cb3837)](https://www.npmjs.com/package/@kruschdev/pascal-mep-kernel)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-0-10b981.svg)](./package.json)
 [![Kernel Tests](https://img.shields.io/badge/Tests-169%2F169_Passing-22c55e.svg)](./src/__tests__)
-[![Suite Tests](https://img.shields.io/badge/Full_Suite-582%2F582_Passing-22c55e.svg)](#4-trade-pascal-mep-ecosystem)
+[![Full Suite](https://img.shields.io/badge/Full_Suite-658%2F658_Passing-22c55e.svg)](#6-plugin-pascal-mep-surfaces--catalog-ecosystem)
 [![Purity Gate](https://img.shields.io/badge/Purity_Gate-5%2F5_Framework--Free-38bdf8.svg)](./scripts/check-purity.ts)
 
-A zero-dependency, framework-free TypeScript spatial anatomy, legal-cavity routing, and declarative code constraint kernel shared by all four of my [Pascal Editor](https://github.com/pascalorg/editor) MEP and Structural plugins.
+A zero-dependency, framework-free TypeScript spatial anatomy, legal-cavity routing, and declarative code constraint kernel shared across my [Pascal Editor](https://github.com/pascalorg/editor) Structural, MEP, and Architectural Surfaces plugins.
 
-I built `@kruschdev/pascal-mep-kernel` so Structural (`IRC`), Plumbing (`IPC`), HVAC (`IMC`), and Electrical (`NEC`) all observe the exact same building geometry, route strictly inside legal building cavities, and enforce identical placement and audit thresholds from one single source of truth.
+I built `@kruschdev/pascal-mep-kernel` so Structural (`IRC`), Plumbing (`IPC`), HVAC (`IMC`), Electrical (`NEC`), and Architectural Surfaces (`IRC`/`GA-214`/`IECC`/`TCNA`) all observe the exact same building geometry, route strictly inside legal building cavities, and enforce identical placement and audit thresholds from one single source of truth.
 
 ![Aymeric House Finished Architecture vs 4-Trade Coordinated MEP Cutaway](./assets/social-preview.png)
 
@@ -21,17 +21,19 @@ I built `@kruschdev/pascal-mep-kernel` so Structural (`IRC`), Plumbing (`IPC`), 
 
 On **Aymeric House** (two stories, 21 zones, U-shaped open `Lanai` courtyard with pool, pitched wing roofs, and central flat roof), one coordinated pass produces **1,412 nodes** with **`0 / 0 / 0 / 0` errors**, **zero ducts or electrical cables crossing the courtyard**, and **zero wires cutting any of the 30 door and window openings**.
 
-## 4-Trade Pascal MEP Ecosystem
+## 6-Plugin Pascal MEP, Surfaces & Catalog Ecosystem
 
-All four MIT-licensed external plugins coordinate in real-world jobsite priority order (`1 -> 2 -> 3 -> 4`) on top of `@kruschdev/pascal-mep-kernel`:
+All six MIT-licensed external plugins coordinate in real-world jobsite priority order (`1 -> 2 -> 3 -> 4 -> 5`) alongside the SolidCraft B-rep Manufacturer SKU Catalog on top of `@kruschdev/pascal-mep-kernel`:
 
-| Priority | Plugin | Standards | Unit Tests | Role in Shared Kernel |
+| Priority | Plugin | Standards | Unit Tests | Role in Ecosystem |
 |---|---|---|---|---|
 | **Core** | [`@kruschdev/pascal-mep-kernel`](https://github.com/kruschdev/pascal-mep-kernel) | 3-Layer Engine | `169 / 169` | Spatial anatomy, legal-cavity router, declarative rule evaluator |
 | **#1** | [`@kruschdev/pascal-plugin-structural`](https://github.com/kruschdev/pascal-plugin-structural) | IRC / AWC NDS / AISC | `104 / 104` | Framing skeleton, engineered beams/columns, connectors, fire blocking |
 | **#2** | [`@kruschdev/pascal-plugin-plumbing`](https://github.com/kruschdev/pascal-plugin-plumbing) | IPC / UPC / IFGC | `79 / 79` | Gravity-sloped DWV, dry vents, PEX manifolds, fuel gas, dryer vents |
 | **#3** | [`@kruschdev/pascal-plugin-hvac`](https://github.com/kruschdev/pascal-plugin-hvac) | IMC / Manual J-D-S / IECC | `95 / 95` | Dual-wing split/mini-split HVAC, trunks, ERV, exhausts, condensate |
 | **#4** | [`@kruschdev/pascal-plugin-electrical`](https://github.com/kruschdev/pascal-plugin-electrical) | NEC / NFPA 72 | `135 / 135` | Panels, 3D cover-off interior, circuits, opening-safe & courtyard-safe routing |
+| **#5** | [`@kruschdev/pascal-plugin-surfaces`](https://github.com/kruschdev/pascal-plugin-surfaces) | IRC / GA-214 / IECC / TCNA / NWFA / NSI | `57 / 57` | All 15 surface & envelope domains, Pool Surfaces, 44 recipes, 236 SKUs, 60 procedural GLBs + 28 B-rep swatches, 7 3D cutaways |
+| **Catalog** | [`@kruschdev/pascal-plugin-catalog`](https://github.com/kruschdev/pascal-plugin-catalog) | CSI MasterFormat / SolidCraft B-Rep | `19 / 19` | 606+ real-world manufacturer B-rep SKUs across 9 trades & 108 brands, + Real SKU registration, 16 Site-Built raw material takeoffs |
 
 ## Architecture (3 Layers)
 
@@ -71,8 +73,8 @@ The published npm tarball (`77 KB`) ships precompiled pure ESM + `.d.ts` with ze
 
 ## Corpus and Suite Verification
 
-- **Unit Tests**: `169 / 169` kernel tests (`135,888` assertions) and `582 / 582` tests across the full 5-repo stack (`144,155` assertions, `0` failures).
-- **Boundary Purity**: `5 / 5` kernel subpaths verified 100% framework-free and zero-dependency (`25 / 25` entry boundary gates across the full stack).
+- **Unit Tests**: `169 / 169` kernel tests (`135,888` assertions) and `658 / 658` tests across the full 7-repo stack (`158,984` assertions, `0` failures).
+- **Boundary Purity**: `5 / 5` kernel subpaths verified 100% framework-free and zero-dependency (`34 / 34` entry boundary gates across the full stack).
 - **Real-World Corpus**: Audited across `246` real public Pascal buildings (`145 / 246` completely `0/0/0/0` clean across all four trades, `PLB 245/246`, `HVC 222/246`, `ELC 198/246`, `STR 167/246`, `0` crashes, `0` NaN geometry outputs).
 
 ```bash
