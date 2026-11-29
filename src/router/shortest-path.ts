@@ -315,7 +315,8 @@ function checkSegmentPhysicsOk(
 function evaluatePolyline(
   rawPoints: readonly Vec3[],
   ctx: SegmentEvalContext,
-  allowExteriorEndpointMargin: boolean,
+  allowStartExteriorMargin: boolean,
+  allowEndExteriorMargin: boolean = allowStartExteriorMargin,
 ): PolylineEval {
   const points = compactPolyline(rawPoints)
   const clashSet = new Set<string>()
@@ -326,8 +327,6 @@ function evaluatePolyline(
   let internalBendDeg = 0
   let firstDir: Vec3 | null = null
   let lastDir: Vec3 | null = null
-
-  const fpOpts = allowExteriorEndpointMargin ? { skipExteriorEndpointMarginM: 0.35 } : undefined
 
   for (let i = 1; i < points.length; i++) {
     const a = points[i - 1]!
@@ -352,8 +351,20 @@ function evaluatePolyline(
       openingHits += 1
     }
 
-    if (footprintOk && !ctx.footprint.isSegmentInside(a, b, fpOpts)) {
-      footprintOk = false
+    if (footprintOk) {
+      const segStartSkip = i === 1 && allowStartExteriorMargin
+      const segEndSkip = i === points.length - 1 && allowEndExteriorMargin
+      const segFpOpts =
+        segStartSkip || segEndSkip
+          ? {
+              skipExteriorEndpointMarginM: 0.35,
+              allowStartExteriorSkip: segStartSkip,
+              allowEndExteriorSkip: segEndSkip,
+            }
+          : undefined
+      if (!ctx.footprint.isSegmentInside(a, b, segFpOpts)) {
+        footprintOk = false
+      }
     }
 
     if (physicsHardOk && !checkSegmentPhysicsOk(a, b, ctx)) {
@@ -618,7 +629,12 @@ function evaluateSpliceBatch(
 
     for (let ri = 0; ri < ranked.length; ri++) {
       const cand = ranked[ri]!
-      const ev = evaluatePolyline(cand.pts, ctx, endpointExterior)
+      const ev = evaluatePolyline(
+        cand.pts,
+        ctx,
+        role === 'enter' && endpointExterior,
+        role === 'exit' && endpointExterior,
+      )
       const baseScore = ev.lengthM + ev.internalBendDeg * BEND_COST_PER_DEG
       const bendExcessPen =
         validMaxBend !== undefined && ev.internalBendDeg > validMaxBend + 1e-3
@@ -1378,9 +1394,8 @@ function applyLateralStagger(
 
   const firstPt = rawPoints[0]!
   const lastPt = rawPoints[rawPoints.length - 1]!
-  const allowExteriorEndpointMargin =
-    !ctx.footprint.isPointInside(firstPt[0], firstPt[2]) ||
-    !ctx.footprint.isPointInside(lastPt[0], lastPt[2])
+  const allowStartExteriorMargin = !ctx.footprint.isPointInside(firstPt[0], firstPt[2])
+  const allowEndExteriorMargin = !ctx.footprint.isPointInside(lastPt[0], lastPt[2])
 
   // Determine the wall (if any) that each horizontal segment runs parallel along
   const segCount = rawPoints.length - 1
@@ -1439,7 +1454,7 @@ function applyLateralStagger(
     return [pt[0] + w.nx * off, pt[1], pt[2] + w.nz * off]
   }
 
-  const baseEval = evaluatePolyline(rawPoints, ctx, allowExteriorEndpointMargin)
+  const baseEval = evaluatePolyline(rawPoints, ctx, allowStartExteriorMargin, allowEndExteriorMargin)
 
   for (const sign of [1, -1]) {
     const out: Vec3[] = [firstPt]
@@ -1509,7 +1524,7 @@ function applyLateralStagger(
       continue
     }
 
-    const testEval = evaluatePolyline(compacted, ctx, allowExteriorEndpointMargin)
+    const testEval = evaluatePolyline(compacted, ctx, allowStartExteriorMargin, allowEndExteriorMargin)
     if (
       testEval.clashNodeIds.length <= baseEval.clashNodeIds.length &&
       testEval.openingHits <= baseEval.openingHits &&
@@ -1534,11 +1549,23 @@ function shapeEuclideanCavity(
   const compactedBase = compactPolyline(waypoints)
   if (waypoints.length <= 2) return compactedBase
 
-  const canShortcut = (a: Vec3, b: Vec3, touchesExteriorEnd: boolean): boolean => {
+  const canShortcut = (
+    a: Vec3,
+    b: Vec3,
+    allowStartSkip: boolean,
+    allowEndSkip: boolean,
+  ): boolean => {
     if (ctx.occupancy.segmentClashes(a, b, ctx.clashParams).length > 0) return false
     if (segmentHitsAnyOpening(a, b, ctx.openingPrisms)) return false
     if (!ctx.roofShell.isPathClearOfRoof([a, b], ctx.halfY, ctx.roofClearanceM)) return false
-    const fpOpts = touchesExteriorEnd ? { skipExteriorEndpointMarginM: 0.35 } : undefined
+    const fpOpts =
+      allowStartSkip || allowEndSkip
+        ? {
+            skipExteriorEndpointMarginM: 0.35,
+            allowStartExteriorSkip: allowStartSkip,
+            allowEndExteriorSkip: allowEndSkip,
+          }
+        : undefined
     if (!ctx.footprint.isSegmentInside(a, b, fpOpts)) return false
     if (ctx.minHorizY !== undefined && distXZ(a, b) > 0.01) {
       if (a[1] < ctx.minHorizY - 1e-4 || b[1] < ctx.minHorizY - 1e-4) return false
@@ -1570,9 +1597,9 @@ function shapeEuclideanCavity(
           }
         }
         if (!spanValid) continue
-        const touchesExteriorEnd =
-          (i === 0 && startExterior) || (j === waypoints.length - 1 && endExterior)
-        if (canShortcut(waypoints[i]!, waypoints[j]!, touchesExteriorEnd)) {
+        const segStartSkip = i === 0 && startExterior
+        const segEndSkip = j === waypoints.length - 1 && endExterior
+        if (canShortcut(waypoints[i]!, waypoints[j]!, segStartSkip, segEndSkip)) {
           bestJ = j
           break
         }
@@ -1664,7 +1691,8 @@ function shapeGravitySlope(
   rawPoints: readonly Vec3[],
   minSlopeInPerFt: number,
   ctx: SegmentEvalContext,
-  allowExteriorEndpointMargin: boolean,
+  allowStartExteriorMargin: boolean,
+  allowEndExteriorMargin: boolean,
 ): { readonly path: Vec3[]; readonly slopeInPerFt: number | undefined } {
   const pts = compactPolyline(rawPoints)
   if (pts.length < 2) {
@@ -1702,9 +1730,19 @@ function shapeGravitySlope(
       true,
     )
 
-    const evalTarget = evaluatePolyline(targetAnchored, ctx, allowExteriorEndpointMargin)
+    const evalTarget = evaluatePolyline(
+      targetAnchored,
+      ctx,
+      allowStartExteriorMargin,
+      allowEndExteriorMargin,
+    )
     const penTarget = evalPenalty(evalTarget)
-    const evalTrench = evaluatePolyline(trenchAnchored, ctx, allowExteriorEndpointMargin)
+    const evalTrench = evaluatePolyline(
+      trenchAnchored,
+      ctx,
+      allowStartExteriorMargin,
+      allowEndExteriorMargin,
+    )
     const penTrench = evalPenalty(evalTrench)
 
     if (penTrench < penTarget) {
@@ -1717,7 +1755,7 @@ function shapeGravitySlope(
     }
   } else {
     finalPts = buildGravitySlopedCandidate(pts, slopeRatio, remHorizM, toY, false, false)
-    evaluatePolyline(finalPts, ctx, allowExteriorEndpointMargin)
+    evaluatePolyline(finalPts, ctx, allowStartExteriorMargin, allowEndExteriorMargin)
   }
 
   let totalHorizM = 0
@@ -1744,7 +1782,8 @@ function shapeNonDescendingVent(
   to: Vec3,
   minHorizontalElevationM: number | undefined,
   ctx: SegmentEvalContext,
-  allowExteriorEndpointMargin: boolean,
+  allowStartExteriorMargin: boolean,
+  allowEndExteriorMargin: boolean,
 ): Vec3[] {
   const pts = compactPolyline(rawPoints)
   if (pts.length < 2) return pts
@@ -1755,6 +1794,7 @@ function shapeNonDescendingVent(
 
   const out: Vec3[] = [pts[0]!]
   let curY = pts[0]![1]
+  let accumBelowFloorHorizM = 0
 
   for (let i = 1; i < pts.length; i++) {
     const prev = out[out.length - 1]!
@@ -1762,13 +1802,32 @@ function shapeNonDescendingVent(
     const hDist = distXZ(prev, raw)
     const isLast = i === pts.length - 1
 
+    const targetY = Math.max(curY, Math.min(raw[1], ceilingY))
     if (hDist < 1e-4) {
       // Pure vertical riser: strictly non-descending and clamped <= ceilingY
-      const targetY = Math.max(curY, Math.min(raw[1], ceilingY))
       if (targetY > curY + 1e-4) {
         out.push([raw[0], targetY, raw[2]])
         curY = targetY
       }
+      continue
+    }
+
+    if (
+      curY < floorY - 1e-4 &&
+      targetY < floorY - 1e-4 &&
+      hDist <= 0.01 &&
+      accumBelowFloorHorizM + hDist <= 0.01 - 1e-6
+    ) {
+      // Near-vertical vent riser entirely below `floorY` within the 1 cm alignment tolerance
+      // (matches `checkSegmentPhysicsOk` / `finalizeRouteResult` `distXZ > 0.01` threshold).
+      // Decompose orthogonally (vertical rise then <= 1 cm shift) so collinear compaction can
+      // never merge tilted segments into a > 1 cm run below `floorY`.
+      if (targetY > curY + 1e-4) {
+        out.push([prev[0], targetY, prev[2]])
+        curY = targetY
+      }
+      accumBelowFloorHorizM += hDist
+      out.push([raw[0], curY, raw[2]])
       continue
     }
 
@@ -1780,6 +1839,9 @@ function shapeNonDescendingVent(
       // Rise vertically at `prev` BEFORE moving horizontally
       out.push([prev[0], horizY, prev[2]])
       curY = horizY
+      if (curY >= floorY - 1e-4) {
+        accumBelowFloorHorizM = 0
+      }
     }
 
     // Run horizontally at `curY` (guaranteed in [floorY, ceilingY])
@@ -1795,7 +1857,7 @@ function shapeNonDescendingVent(
   const shaped = compactPolyline(out)
   // Re-evaluate against openings, clashes, roof, and footprint so any violation introduced by
   // clamping is recorded in obstacle diagnostics and verified by `finalizeRouteResult` (`BUG-K23-09`).
-  evaluatePolyline(shaped, ctx, allowExteriorEndpointMargin)
+  evaluatePolyline(shaped, ctx, allowStartExteriorMargin, allowEndExteriorMargin)
   return shaped
 }
 
@@ -1944,7 +2006,6 @@ export function routeInLegalCavities(params: RouteInLegalCavitiesParams): Cavity
 
   const startExterior = !footprint.isPointInside(from[0], from[2])
   const endExterior = !footprint.isPointInside(to[0], to[2])
-  const hasExteriorEndpoint = startExterior || endExterior
 
   // Evaluate optional legal direct same-cavity shortcut
   const sharedDirect = resolveSharedDirectBand(from, to, graph, walls, allowedBandSet, request.mode)
@@ -1956,7 +2017,7 @@ export function routeInLegalCavities(params: RouteInLegalCavitiesParams): Cavity
   const directShortcut =
     sharedDirect && !skipWallDirectForStagger
       ? {
-          eval: evaluatePolyline([from, to], ctx, hasExteriorEndpoint),
+          eval: evaluatePolyline([from, to], ctx, startExterior, endExterior),
           band: sharedDirect.band,
           isWall: sharedDirect.isWall,
         }
@@ -2066,11 +2127,25 @@ export function routeInLegalCavities(params: RouteInLegalCavitiesParams): Cavity
       endExterior,
     )
   } else if (request.mode === 'gravity-slope') {
-    const sloped = shapeGravitySlope(shapedPath, minSlopeInPerFt, ctx, hasExteriorEndpoint)
+    const sloped = shapeGravitySlope(
+      shapedPath,
+      minSlopeInPerFt,
+      ctx,
+      startExterior,
+      endExterior,
+    )
     shapedPath = sloped.path
     slopeInPerFt = sloped.slopeInPerFt
   } else if (request.mode === 'non-descending-vent') {
-    shapedPath = shapeNonDescendingVent(shapedPath, from, to, minHorizY, ctx, hasExteriorEndpoint)
+    shapedPath = shapeNonDescendingVent(
+      shapedPath,
+      from,
+      to,
+      minHorizY,
+      ctx,
+      startExterior,
+      endExterior,
+    )
   }
 
   // Ensure non-empty >=2-point rounded finite path with no consecutive duplicate vertices
@@ -2159,12 +2234,16 @@ function finalizeRouteResult(params: {
 
   const sanitizedFrom = sanitizeVec3(request.from)
   const sanitizedTo = sanitizeVec3(request.to)
-  const hasExteriorEndpoint =
-    !footprint.isPointInside(sanitizedFrom[0], sanitizedFrom[2]) ||
-    !footprint.isPointInside(sanitizedTo[0], sanitizedTo[2])
-  const outdoorVoidViolation = hasExteriorEndpoint
-    ? footprint.pathCrossesOutdoorVoid(path, { skipExteriorEndpointMarginM: 0.35 })
-    : footprint.pathCrossesOutdoorVoid(path)
+  const startExterior = !footprint.isPointInside(sanitizedFrom[0], sanitizedFrom[2])
+  const endExterior = !footprint.isPointInside(sanitizedTo[0], sanitizedTo[2])
+  const outdoorVoidViolation =
+    startExterior || endExterior
+      ? footprint.pathCrossesOutdoorVoid(path, {
+          skipExteriorEndpointMarginM: 0.35,
+          allowStartExteriorSkip: startExterior,
+          allowEndExteriorSkip: endExterior,
+        })
+      : footprint.pathCrossesOutdoorVoid(path)
 
   const lengthM = round4(polylineLengthM(path))
   const horizontalLengthM = round4(polylineHorizontalLengthM(path))

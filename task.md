@@ -63,3 +63,25 @@
 ### 🟡 Consistency & Parity (2)
 - [x] `R3-CON-01`: Add Framing X-Ray hidden-wall height fallback (`maxHiddenWallHeightByLevel`) to `resolveLowerWalledLevelsSummary` — `src/anatomy/levels.ts`
 - [x] `R3-CON-02`: Deduplicate consecutive equal rounded vertices after `roundVec3` in `routeInLegalCavities` — `src/router/shortest-path.ts`
+
+---
+
+## Round 4 Clean-Eyes Audit (`2026-11-29`)
+
+### 🔴 Bugs (5)
+- [x] `R4-BUG-01`: Cap `isPathClearOfRoof` sample steps (`<= 1024`) and reject non-finite `segLen / PATH_SAMPLE_STEP_M` to eliminate infinite-loop / CPU-hang hazard — `src/anatomy/roof.ts`
+- [x] `R4-BUG-02`: Clamp `minLengthM >= 1e-4` (with finite fallback `0.1`) in `extractCanonicalWalls` and align `extractCanonicalWallOpeningsFromCandidates` threshold to `0.05 m` — `src/anatomy/openings.ts`
+- [x] `R4-BUG-03`: Filter and enforce opening keepout prisms on horizontal cavity layers (`overhead-plenum`, `attic`) in `buildHorizontalLayer` (`INV-MEP-06`) — `src/router/cavity-graph.ts`
+- [x] `R4-BUG-04`: Gate `'overhead-plenum'` emission on `ceilingPlenumY > 0.1` so subterranean overhead-plenum layers are never created — `src/router/cavity-graph.ts`
+- [x] `R4-BUG-05`: Scope exterior-endpoint footprint margins asymmetrically (`startExterior` / `endExterior` strictly at terminal endpoints) across `footprint.ts`, `evaluatePolyline`, `applyLateralStagger`, `shapeGravitySlope`, `shapeNonDescendingVent`, and `finalizeRouteResult` — `src/anatomy/footprint.ts`, `src/router/shortest-path.ts`
+
+### 🟠 Edge Cases (2)
+- [x] `R4-OPT-01`: Align `shapeNonDescendingVent` vertical riser threshold (`hDist <= 0.01`) with `checkSegmentPhysicsOk` and `finalizeRouteResult` — `src/router/shortest-path.ts`
+- [x] `R4-OPT-02`: Add `Number.isFinite` guards to `distancePointToSegment2D`, `pointInPolygon2D`, `polygonArea2D`, and `polygonAreaAndCentroid` — `src/anatomy/footprint.ts`
+
+### 🟡 Consistency (1)
+- [x] `R4-CON-01`: Scale wall-local perpendicular limit to `Math.max(0.45, thicknessM / 2 + 0.25)` in `extractCanonicalWallOpeningsFromCandidates` — `src/anatomy/openings.ts`
+
+### 🔍 Round 4 Phase 4 Clean-Eyes Re-Audit Polish
+- [x] `P4-R4-01`: Restrict `shapeNonDescendingVent`'s `<= 0.01 m` vertical riser branch to genuinely rising segments (`raw[1] - curY > 1e-3`) so consecutive flat micro-steps cannot compact into `> 0.01 m` horizontal runs below `minHorizontalElevationM` — `src/router/shortest-path.ts`
+- [x] `P4-R4-02`: Reject polygons with any non-finite vertex in `polygonAreaAndCentroid` (`{ areaSqM: 0, centroid: [0, 0] }`) instead of filtering vertices, matching `polygonArea2D` and `pointInPolygon2D` — `src/anatomy/footprint.ts`

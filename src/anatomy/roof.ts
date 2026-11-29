@@ -918,7 +918,9 @@ export function compileLevelRoofShell(
       const b = path[i + 1]!
       const segLen = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2])
       if (!Number.isFinite(segLen)) return false
-      const steps = Math.max(1, Math.ceil(segLen / PATH_SAMPLE_STEP_M))
+      const rawSteps = segLen / PATH_SAMPLE_STEP_M
+      if (!Number.isFinite(rawSteps)) return false
+      const steps = Math.max(1, Math.min(1024, Math.ceil(rawSteps)))
       for (let s = 0; s <= steps; s++) {
         const t = s / steps
         const px = a[0] + (b[0] - a[0]) * t

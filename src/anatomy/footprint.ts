@@ -92,6 +92,10 @@ export type FootprintPointOptions = {
 export type FootprintSegmentOptions = FootprintPointOptions & {
   /** Margin (meters) from an already-exterior endpoint to ignore when checking outdoor void crossing. */
   readonly skipExteriorEndpointMarginM?: number
+  /** Whether `skipExteriorEndpointMarginM` applies to the start endpoint (default `true`). */
+  readonly allowStartExteriorSkip?: boolean
+  /** Whether `skipExteriorEndpointMarginM` applies to the end endpoint (default `true`). */
+  readonly allowEndExteriorSkip?: boolean
   /** Sampling step along XZ segment in meters. */
   readonly stepM?: number
 }
@@ -135,6 +139,16 @@ export function distancePointToSegment2D(
   bx: number,
   bz: number,
 ): number {
+  if (
+    !Number.isFinite(px) ||
+    !Number.isFinite(pz) ||
+    !Number.isFinite(ax) ||
+    !Number.isFinite(az) ||
+    !Number.isFinite(bx) ||
+    !Number.isFinite(bz)
+  ) {
+    return Number.POSITIVE_INFINITY
+  }
   const dx = bx - ax
   const dz = bz - az
   const lenSq = dx * dx + dz * dz
@@ -155,7 +169,8 @@ export function pointInPolygon2D(
   edgeTol = 0,
 ): boolean {
   const n = polygon.length
-  if (n < 3) return false
+  if (n < 3 || !Number.isFinite(px) || !Number.isFinite(pz)) return false
+  const safeEdgeTol = Number.isFinite(edgeTol) && edgeTol > 0 ? edgeTol : 0
   let inside = false
   for (let i = 0, j = n - 1; i < n; j = i++) {
     const pi = polygon[i]!
@@ -164,7 +179,10 @@ export function pointInPolygon2D(
     const zi = pi[1]
     const xj = pj[0]
     const zj = pj[1]
-    if (edgeTol > 0 && distancePointToSegment2D(px, pz, xj, zj, xi, zi) <= edgeTol) {
+    if (!Number.isFinite(xi) || !Number.isFinite(zi) || !Number.isFinite(xj) || !Number.isFinite(zj)) {
+      return false
+    }
+    if (safeEdgeTol > 0 && distancePointToSegment2D(px, pz, xj, zj, xi, zi) <= safeEdgeTol) {
       return true
     }
     const intersect = zi > pz !== zj > pz && px < ((xj - xi) * (pz - zi)) / (zj - zi) + xi
@@ -183,9 +201,13 @@ export function polygonArea2D(polygon: ReadonlyArray<Vec2>): number {
   for (let i = 0; i < n; i++) {
     const a = polygon[i]!
     const b = polygon[(i + 1) % n]!
+    if (!Number.isFinite(a[0]) || !Number.isFinite(a[1]) || !Number.isFinite(b[0]) || !Number.isFinite(b[1])) {
+      return 0
+    }
     sum += a[0] * b[1] - b[0] * a[1]
   }
-  return Math.abs(sum) * 0.5
+  const area = Math.abs(sum) * 0.5
+  return Number.isFinite(area) ? area : 0
 }
 
 /**
@@ -197,6 +219,12 @@ export function polygonAreaAndCentroid(
 ): { readonly areaSqM: number; readonly centroid: Vec2 } {
   const n = polygon.length
   if (n === 0) return { areaSqM: 0, centroid: [0, 0] }
+  for (let i = 0; i < n; i++) {
+    const p = polygon[i]!
+    if (!Number.isFinite(p[0]) || !Number.isFinite(p[1])) {
+      return { areaSqM: 0, centroid: [0, 0] }
+    }
+  }
   if (n < 3) {
     let avgX = 0
     let avgZ = 0
@@ -220,7 +248,7 @@ export function polygonAreaAndCentroid(
   }
 
   const areaSqM = Math.abs(signed) * 0.5
-  if (areaSqM < 1e-6) {
+  if (!Number.isFinite(areaSqM) || areaSqM < 1e-6) {
     let avgX = 0
     let avgZ = 0
     for (const p of polygon) {
@@ -229,7 +257,18 @@ export function polygonAreaAndCentroid(
     }
     return { areaSqM: 0, centroid: [avgX / n, avgZ / n] }
   }
-  return { areaSqM, centroid: [cx / (3 * signed), cz / (3 * signed)] }
+  const outX = cx / (3 * signed)
+  const outZ = cz / (3 * signed)
+  if (!Number.isFinite(outX) || !Number.isFinite(outZ)) {
+    let avgX = 0
+    let avgZ = 0
+    for (const p of polygon) {
+      avgX += p[0]
+      avgZ += p[1]
+    }
+    return { areaSqM, centroid: [avgX / n, avgZ / n] }
+  }
+  return { areaSqM, centroid: [outX, outZ] }
 }
 
 /**
@@ -1365,7 +1404,14 @@ export function compileLevelFootprint(
     a: Vec3,
     b: Vec3,
     opts?: FootprintSegmentOptions,
-  ): boolean => isSegmentInsideWithEndpointSkip(a, b, opts, true, true)
+  ): boolean =>
+    isSegmentInsideWithEndpointSkip(
+      a,
+      b,
+      opts,
+      opts?.allowStartExteriorSkip !== false,
+      opts?.allowEndExteriorSkip !== false,
+    )
 
   const pathCrossesOutdoorVoid = (
     path: readonly Vec3[],
@@ -1379,6 +1425,8 @@ export function compileLevelFootprint(
             ...opts,
             skipExteriorEndpointMarginM: opts?.precedence === 'room-first' ? 0.35 : 0,
           }
+    const allowStart = effectiveOpts.allowStartExteriorSkip !== false
+    const allowEnd = effectiveOpts.allowEndExteriorSkip !== false
     for (let i = 1; i < path.length; i++) {
       // Only allow exterior-endpoint skip margin on terminal polyline endpoints (`i === 1`
       // for start, `i === path.length - 1` for end); intermediate waypoints must stay inside.
@@ -1387,8 +1435,8 @@ export function compileLevelFootprint(
           path[i - 1]!,
           path[i]!,
           effectiveOpts,
-          i === 1,
-          i === path.length - 1,
+          allowStart && i === 1,
+          allowEnd && i === path.length - 1,
         )
       ) {
         return true

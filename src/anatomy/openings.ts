@@ -168,7 +168,7 @@ function extractCanonicalWallOpeningsFromCandidates(
   const ex = Number(wall.end[0])
   const ez = Number(wall.end[1])
   const wallLenM = Math.hypot(ex - sx, ez - sz)
-  if (!Number.isFinite(wallLenM) || wallLenM < 0.1) return []
+  if (!Number.isFinite(wallLenM) || wallLenM < 0.05) return []
 
   const ux = (ex - sx) / wallLenM
   const uz = (ez - sz) / wallLenM
@@ -233,11 +233,12 @@ function extractCanonicalWallOpeningsFromCandidates(
 
     let rawUCenter = wallLenM / 2
     const isWallChild = o.parentId === wall.id || childIds.has(o.id)
+    const localPerpLimit = Math.max(0.45, thicknessM / 2 + 0.25)
     if (pos && typeof pos[0] === 'number' && Number.isFinite(pos[0])) {
       const px = pos[0]
       const pz = typeof pos[2] === 'number' && Number.isFinite(pos[2]) ? pos[2] : 0
       // Handle both wall-local X offset (Pascal default for wall children) and world XZ coordinates
-      if (isWallChild && Math.abs(pz) < 0.45 && px >= -0.25 && px <= wallLenM + 0.25) {
+      if (isWallChild && Math.abs(pz) < localPerpLimit && px >= -0.25 && px <= wallLenM + 0.25) {
         rawUCenter = px
         if (o.type === 'item' && assetOffset) {
           const ox = typeof assetOffset[0] === 'number' && Number.isFinite(assetOffset[0]) ? assetOffset[0] : 0
@@ -394,7 +395,10 @@ export function extractCanonicalWalls(
 ): CanonicalWall[] {
   const includeHidden = opts.includeHidden ?? false
   const includeUnparented = opts.includeUnparented ?? false
-  const minLengthM = opts.minLengthM ?? 0.1
+  const minLengthM =
+    typeof opts.minLengthM === 'number' && Number.isFinite(opts.minLengthM)
+      ? Math.max(1e-4, opts.minLengthM)
+      : 0.1
   const defaultWallHeightM =
     typeof opts.defaultWallHeightM === 'number' &&
     Number.isFinite(opts.defaultWallHeightM) &&

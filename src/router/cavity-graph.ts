@@ -918,15 +918,29 @@ export function compileLegalCavityGraph(
     const layerIds: number[] = []
     if (!bounds || gridCols === 0 || gridRows === 0) return { vertexIds: layerIds }
 
+    const layerOpeningPrisms =
+      band === 'under-slab' || band === 'crawlspace'
+        ? []
+        : openingPrisms.filter(
+            (p) => layerY + halfY >= p.yMin - 1e-6 && layerY - halfY <= p.yMax + 1e-6,
+          )
+    const hasLayerOpenings = layerOpeningPrisms.length > 0
+
     const isPointLegal = (x: number, z: number): boolean => {
       if (!isFootprintStrictPointInside(x, z)) return false
       if (checkRoof && !isRoofPointClear(x, layerY, z)) return false
+      if (hasLayerOpenings && pointIntersectsAnyOpening(x, layerY, z, layerOpeningPrisms, openingPad)) {
+        return false
+      }
       return true
     }
 
     const isEdgeLegal = (a: Vec3, b: Vec3): boolean => {
       if (!isFootprintLayerSegInside(a, b)) return false
       if (checkRoof && !isRoofSegmentClear(a, b)) return false
+      if (hasLayerOpenings && segmentIntersectsAnyOpening(a, b, layerOpeningPrisms, openingPad)) {
+        return false
+      }
       return true
     }
 
@@ -941,6 +955,9 @@ export function compileLegalCavityGraph(
         const roofY = roofCol[iz]!
         if (checkRoof && roofShell.hasRoofAbove && layerY + roofTopOffset > roofY + 1e-6) continue
         const z = gridZ[iz]!
+        if (hasLayerOpenings && pointIntersectsAnyOpening(x, layerY, z, layerOpeningPrisms, openingPad)) {
+          continue
+        }
         const defaultMaxClearY = layerY < 0 ? floor3(-halfY) : round3(levelH)
         const maxClearY =
           checkRoof && roofShell.hasRoofAbove ? floor3(roofY - roofTopOffset) : defaultMaxClearY
@@ -968,7 +985,9 @@ export function compileLegalCavityGraph(
             vid !== -1 &&
             ((uRoofFast && gridRoofOnSingleSeg[ix + 1]![iz] === 1) ||
               !checkRoof ||
-              isRoofSegmentClear(pa, vertices[vid]!.pos))
+              isRoofSegmentClear(pa, vertices[vid]!.pos)) &&
+            (!hasLayerOpenings ||
+              !segmentIntersectsAnyOpening(pa, vertices[vid]!.pos, layerOpeningPrisms, openingPad))
           ) {
             addUndirectedEdge(uid, vid, {
               isWallEdge: false,
@@ -985,7 +1004,9 @@ export function compileLegalCavityGraph(
             vid !== -1 &&
             ((uRoofFast && gridRoofOnSingleSeg[ix]![iz + 1] === 1) ||
               !checkRoof ||
-              isRoofSegmentClear(pa, vertices[vid]!.pos))
+              isRoofSegmentClear(pa, vertices[vid]!.pos)) &&
+            (!hasLayerOpenings ||
+              !segmentIntersectsAnyOpening(pa, vertices[vid]!.pos, layerOpeningPrisms, openingPad))
           ) {
             addUndirectedEdge(uid, vid, {
               isWallEdge: false,
@@ -1004,6 +1025,9 @@ export function compileLegalCavityGraph(
             if (vid === -1) continue
             const pb = vertices[vid]!.pos
             if (!isFootprintLayerSegInside(pa, pb)) continue
+            if (hasLayerOpenings && segmentIntersectsAnyOpening(pa, pb, layerOpeningPrisms, openingPad)) {
+              continue
+            }
             if (
               (uRoofFast && gridRoofOnSingleSeg[ix + 1]![nz] === 1) ||
               !checkRoof ||
@@ -1192,13 +1216,16 @@ export function compileLegalCavityGraph(
     return { vertexIds: layerIds }
   }
 
-  const plenumLayer = buildHorizontalLayer(
-    'overhead-plenum',
-    ceilingPlenumY,
-    true,
-    false,
-    COST_OVERHEAD_PLENUM,
-  )
+  const plenumLayer =
+    ceilingPlenumY > 0.1
+      ? buildHorizontalLayer(
+          'overhead-plenum',
+          ceilingPlenumY,
+          true,
+          false,
+          COST_OVERHEAD_PLENUM,
+        )
+      : { vertexIds: [] }
 
   const atticLayer =
     atticY !== null
