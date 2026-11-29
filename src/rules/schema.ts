@@ -85,6 +85,11 @@ export type ElevationBandParams = {
   readonly maxYM?: number
   readonly minAboveFloodRimM?: number
   readonly maxHandleHeightM?: number
+  /**
+   * Signed vertical clearance below `roofSurfaceYM` (`y <= roofSurfaceYM - effRoofMargin`).
+   * Positive values require clearance below the roof surface; negative values express an
+   * audit tolerance above the roof plane (paired with `placementMarginM >= 0` for stricter placement).
+   */
   readonly roofMarginM?: number
   readonly atticThresholdOffsetM?: number
 }

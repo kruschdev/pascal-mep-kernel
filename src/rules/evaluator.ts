@@ -1308,11 +1308,15 @@ export function validateRuleTable(rules: readonly DeclarativeRule[]): RuleTableV
         ) {
           errors.push(`${label}: maxHandleHeightM must be a finite number > 0.`)
         }
+        // Signed clearance offset below `roofSurfaceYM`: positive values require clearance
+        // below the roof plane; negative values represent an intentional audit tolerance
+        // above the roof plane (e.g. IRC_ROOF_FRAMING_ENVELOPE_RULE `roofMarginM: -0.08`
+        // paired with `placementMarginM: 0.16` so placement still enforces +0.08m clearance).
         if (
           rule.params.roofMarginM !== undefined &&
-          (!Number.isFinite(rule.params.roofMarginM) || rule.params.roofMarginM < 0)
+          !Number.isFinite(rule.params.roofMarginM)
         ) {
-          errors.push(`${label}: roofMarginM must be a finite number >= 0.`)
+          errors.push(`${label}: roofMarginM must be a finite number.`)
         }
         if (
           rule.params.atticThresholdOffsetM !== undefined &&

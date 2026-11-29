@@ -562,7 +562,7 @@ describe('Audit-Fix Round 2 Regressions (BUG-PMK-01..11, OPT-PMK-01..08, CON-PMK
     expect(eucRes.bendDegrees).toBeLessThanOrEqual(200.01)
   })
 
-  test('BUG-PMK-11, OPT-PMK-07, CON-PMK-06: Layer 3 non-finite elevation fail-closed, seismic attribution, trimmed duplicate IDs, negative roofMarginM & infoCount summary', () => {
+  test('BUG-PMK-11, OPT-PMK-07, CON-PMK-06: Layer 3 non-finite elevation fail-closed, seismic attribution, trimmed duplicate IDs, signed roofMarginM & infoCount summary', () => {
     const atticRule: ProhibitedZoneRule = {
       id: 'pz-attic',
       trade: 'hvac',
@@ -678,16 +678,37 @@ describe('Audit-Fix Round 2 Regressions (BUG-PMK-01..11, OPT-PMK-01..08, CON-PMK
       expect(v.message).not.toContain('85 mph')
     }
 
-    // OPT-PMK-07b: validateRuleTable catches whitespace-padded duplicate IDs and negative roofMarginM
+    // OPT-PMK-07b: validateRuleTable catches whitespace-padded duplicate IDs and non-finite roofMarginM,
+    // while preserving signed roofMarginM (e.g. IRC_ROOF_FRAMING_ENVELOPE_RULE roofMarginM: -0.08, placementMarginM: 0.16)
     const dupVal = validateRuleTable([ebRule, { ...ebRule, id: ' eb-max ' }])
     expect(dupVal.valid).toBe(false)
     expect(dupVal.errors.some((e) => e.includes('duplicate'))).toBe(true)
 
-    const negRoofVal = validateRuleTable([
-      { ...ebRule, id: 'eb-neg-roof', params: { ...ebRule.params, roofMarginM: -0.2 } },
+    const nonFiniteRoofVal = validateRuleTable([
+      { ...ebRule, id: 'eb-inf-roof', params: { ...ebRule.params, roofMarginM: Number.NEGATIVE_INFINITY } },
     ])
-    expect(negRoofVal.valid).toBe(false)
-    expect(negRoofVal.errors.some((e) => e.includes('roofMarginM'))).toBe(true)
+    expect(nonFiniteRoofVal.valid).toBe(false)
+    expect(nonFiniteRoofVal.errors.some((e) => e.includes('roofMarginM'))).toBe(true)
+
+    const signedRoofRule: ElevationBandRule = {
+      ...ebRule,
+      id: 'eb-signed-roof',
+      placementMarginM: 0.16,
+      params: { targetKinds: ['panel'], roofMarginM: -0.08 },
+    }
+    expect(validateRuleTable([signedRoofRule]).valid).toBe(true)
+    const auditAbove = evaluatePlacementCandidate([signedRoofRule], {
+      kind: 'panel',
+      pos: [0, 3.05, 0],
+      roofSurfaceYM: 3.0,
+    }, 'audit')
+    const placeAbove = evaluatePlacementCandidate([signedRoofRule], {
+      kind: 'panel',
+      pos: [0, 2.95, 0],
+      roofSurfaceYM: 3.0,
+    }, 'placement')
+    expect(auditAbove.legal).toBe(true)
+    expect(placeAbove.legal).toBe(false)
 
     // CON-PMK-06: infoCount included in evaluateDeclarativeRules summary
     const infoRule: ElevationBandRule = { ...ebRule, id: 'eb-info', severity: 'info' }
