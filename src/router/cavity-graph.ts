@@ -324,11 +324,15 @@ export function compileLegalCavityGraph(
   const includeSubFloorLayer = opts.includeSubFloorLayer !== false
   const subFloorBand: 'under-slab' | 'crawlspace' =
     opts.subFloorBand === 'crawlspace' ? 'crawlspace' : 'under-slab'
+  const maxAllowedSubFloorY = floor3(-Math.max(halfY, 0.05))
   const subFloorY = includeSubFloorLayer
     ? round3(
-        typeof opts.subFloorElevationM === 'number' && Number.isFinite(opts.subFloorElevationM)
-          ? opts.subFloorElevationM
-          : DEFAULT_SUB_FLOOR_ELEVATION_M,
+        Math.min(
+          maxAllowedSubFloorY,
+          typeof opts.subFloorElevationM === 'number' && Number.isFinite(opts.subFloorElevationM)
+            ? opts.subFloorElevationM
+            : DEFAULT_SUB_FLOOR_ELEVATION_M,
+        ),
       )
     : null
 
@@ -1244,45 +1248,19 @@ export function compileLegalCavityGraph(
       const horizDist = Math.hypot(dx, dz)
 
       // When connecting into an orthogonal layer (`overhead-plenum`, `under-slab`, `crawlspace`)
-      // across both vertical and horizontal axes, decompose via a plumb vertical landing vertex
-      // (plus an axis-aligned corner if needed) when vertex budget permits, so orthogonal routes
-      // avoid skewed 3D diagonals by construction. Near-plumb offsets (<= 2 mm) connect directly.
-      if (
-        preferOrthogonal &&
-        dy > 1e-3 &&
-        horizDist > 0.002 &&
-        vertices.length + 2 <= MAX_TOTAL_VERTICES_TARGET
-      ) {
-        const plumbPos: Vec3 = [srcPos[0], targetPos[1], srcPos[2]]
-        const plumbOk =
-          (!checkRoof || isRoofSegmentClear(srcPos, plumbPos)) &&
-          (!checkOpenings || !segmentIntersectsAnyOpening(srcPos, plumbPos, openingPrisms, openingPad))
-
-        if (plumbOk) {
-          const isAxisAligned = dx <= 1e-3 || dz <= 1e-3
+      // across horizontal axes (with or without vertical offset), decompose via a plumb vertical
+      // landing vertex and/or an axis-aligned corner when vertex budget permits, so orthogonal
+      // routes avoid skewed 2D/3D diagonals by construction. Near-plumb offsets (<= 2 mm) connect directly.
+      if (preferOrthogonal && horizDist > 0.002) {
+        const isAxisAligned = dx <= 1e-3 || dz <= 1e-3
+        if (dy <= 1e-3) {
           if (isAxisAligned) {
-            const legOk =
-              isFootprintLayerSegInside(plumbPos, targetPos) &&
-              (!checkRoof || isRoofSegmentClear(plumbPos, targetPos)) &&
-              (!checkOpenings || !segmentIntersectsAnyOpening(plumbPos, targetPos, openingPrisms, openingPad))
-            if (legOk) {
-              const plumbMaxClearY =
-                targetPos[1] < 0
-                  ? floor3(-halfY)
-                  : checkRoof && roofShell.hasRoofAbove
-                    ? floor3(roofShell.roofEnvelopeY(plumbPos[0], plumbPos[2]) - roofTopOffset)
-                    : round3(levelH)
-              const plumbId = addVertex({
-                pos: plumbPos,
-                band: targetVertex.band,
-                maxClearY: plumbMaxClearY,
-              })
-              addUndirectedEdge(srcId, plumbId, {
-                isWallEdge: false,
-                isVerticalTransition: true,
-                baseCostWeight: COST_LAYER_TRANSITION,
-              })
-              addUndirectedEdge(plumbId, tid, {
+            const directOk =
+              isFootprintLayerSegInside(srcPos, targetPos) &&
+              (!checkRoof || isRoofSegmentClear(srcPos, targetPos)) &&
+              (!checkOpenings || !segmentIntersectsAnyOpening(srcPos, targetPos, openingPrisms, openingPad))
+            if (directOk) {
+              addUndirectedEdge(srcId, tid, {
                 isWallEdge: false,
                 isVerticalTransition: false,
                 baseCostWeight: COST_LAYER_TRANSITION,
@@ -1290,51 +1268,35 @@ export function compileLegalCavityGraph(
               })
               return true
             }
-          } else {
+          } else if (vertices.length + 1 <= MAX_TOTAL_VERTICES_TARGET) {
             const corners: readonly Vec3[] = [
-              [plumbPos[0], targetPos[1], targetPos[2]],
-              [targetPos[0], targetPos[1], plumbPos[2]],
+              [srcPos[0], targetPos[1], targetPos[2]],
+              [targetPos[0], targetPos[1], srcPos[2]],
             ]
             for (let ki = 0; ki < corners.length; ki++) {
               const cornerPos = corners[ki]!
               const seg1Ok =
-                isFootprintLayerSegInside(plumbPos, cornerPos) &&
-                (!checkRoof || isRoofSegmentClear(plumbPos, cornerPos)) &&
-                (!checkOpenings || !segmentIntersectsAnyOpening(plumbPos, cornerPos, openingPrisms, openingPad))
+                isFootprintLayerSegInside(srcPos, cornerPos) &&
+                (!checkRoof || isRoofSegmentClear(srcPos, cornerPos)) &&
+                (!checkOpenings || !segmentIntersectsAnyOpening(srcPos, cornerPos, openingPrisms, openingPad))
               if (!seg1Ok) continue
               const seg2Ok =
                 isFootprintLayerSegInside(cornerPos, targetPos) &&
                 (!checkRoof || isRoofSegmentClear(cornerPos, targetPos)) &&
                 (!checkOpenings || !segmentIntersectsAnyOpening(cornerPos, targetPos, openingPrisms, openingPad))
               if (!seg2Ok) continue
-              const plumbMaxClearY =
-                targetPos[1] < 0
-                  ? floor3(-halfY)
-                  : checkRoof && roofShell.hasRoofAbove
-                    ? floor3(roofShell.roofEnvelopeY(plumbPos[0], plumbPos[2]) - roofTopOffset)
-                    : round3(levelH)
               const cornerMaxClearY =
                 targetPos[1] < 0
                   ? floor3(-halfY)
                   : checkRoof && roofShell.hasRoofAbove
                     ? floor3(roofShell.roofEnvelopeY(cornerPos[0], cornerPos[2]) - roofTopOffset)
                     : round3(levelH)
-              const plumbId = addVertex({
-                pos: plumbPos,
-                band: targetVertex.band,
-                maxClearY: plumbMaxClearY,
-              })
               const cornerId = addVertex({
                 pos: cornerPos,
                 band: targetVertex.band,
                 maxClearY: cornerMaxClearY,
               })
-              addUndirectedEdge(srcId, plumbId, {
-                isWallEdge: false,
-                isVerticalTransition: true,
-                baseCostWeight: COST_LAYER_TRANSITION,
-              })
-              addUndirectedEdge(plumbId, cornerId, {
+              addUndirectedEdge(srcId, cornerId, {
                 isWallEdge: false,
                 isVerticalTransition: false,
                 baseCostWeight: COST_LAYER_TRANSITION,
@@ -1349,6 +1311,103 @@ export function compileLegalCavityGraph(
               return true
             }
           }
+        } else if (vertices.length + 2 <= MAX_TOTAL_VERTICES_TARGET) {
+          const plumbPos: Vec3 = [srcPos[0], targetPos[1], srcPos[2]]
+          const plumbOk =
+            (!checkRoof || isRoofSegmentClear(srcPos, plumbPos)) &&
+            (!checkOpenings || !segmentIntersectsAnyOpening(srcPos, plumbPos, openingPrisms, openingPad))
+
+          if (plumbOk) {
+            if (isAxisAligned) {
+              const legOk =
+                isFootprintLayerSegInside(plumbPos, targetPos) &&
+                (!checkRoof || isRoofSegmentClear(plumbPos, targetPos)) &&
+                (!checkOpenings || !segmentIntersectsAnyOpening(plumbPos, targetPos, openingPrisms, openingPad))
+              if (legOk) {
+                const plumbMaxClearY =
+                  targetPos[1] < 0
+                    ? floor3(-halfY)
+                    : checkRoof && roofShell.hasRoofAbove
+                      ? floor3(roofShell.roofEnvelopeY(plumbPos[0], plumbPos[2]) - roofTopOffset)
+                      : round3(levelH)
+                const plumbId = addVertex({
+                  pos: plumbPos,
+                  band: targetVertex.band,
+                  maxClearY: plumbMaxClearY,
+                })
+                addUndirectedEdge(srcId, plumbId, {
+                  isWallEdge: false,
+                  isVerticalTransition: true,
+                  baseCostWeight: COST_LAYER_TRANSITION,
+                })
+                addUndirectedEdge(plumbId, tid, {
+                  isWallEdge: false,
+                  isVerticalTransition: false,
+                  baseCostWeight: COST_LAYER_TRANSITION,
+                  bandOverride: targetVertex.band,
+                })
+                return true
+              }
+            } else {
+              const corners: readonly Vec3[] = [
+                [plumbPos[0], targetPos[1], targetPos[2]],
+                [targetPos[0], targetPos[1], plumbPos[2]],
+              ]
+              for (let ki = 0; ki < corners.length; ki++) {
+                const cornerPos = corners[ki]!
+                const seg1Ok =
+                  isFootprintLayerSegInside(plumbPos, cornerPos) &&
+                  (!checkRoof || isRoofSegmentClear(plumbPos, cornerPos)) &&
+                  (!checkOpenings || !segmentIntersectsAnyOpening(plumbPos, cornerPos, openingPrisms, openingPad))
+                if (!seg1Ok) continue
+                const seg2Ok =
+                  isFootprintLayerSegInside(cornerPos, targetPos) &&
+                  (!checkRoof || isRoofSegmentClear(cornerPos, targetPos)) &&
+                  (!checkOpenings || !segmentIntersectsAnyOpening(cornerPos, targetPos, openingPrisms, openingPad))
+                if (!seg2Ok) continue
+                const plumbMaxClearY =
+                  targetPos[1] < 0
+                    ? floor3(-halfY)
+                    : checkRoof && roofShell.hasRoofAbove
+                      ? floor3(roofShell.roofEnvelopeY(plumbPos[0], plumbPos[2]) - roofTopOffset)
+                      : round3(levelH)
+                const cornerMaxClearY =
+                  targetPos[1] < 0
+                    ? floor3(-halfY)
+                    : checkRoof && roofShell.hasRoofAbove
+                      ? floor3(roofShell.roofEnvelopeY(cornerPos[0], cornerPos[2]) - roofTopOffset)
+                      : round3(levelH)
+                const plumbId = addVertex({
+                  pos: plumbPos,
+                  band: targetVertex.band,
+                  maxClearY: plumbMaxClearY,
+                })
+                const cornerId = addVertex({
+                  pos: cornerPos,
+                  band: targetVertex.band,
+                  maxClearY: cornerMaxClearY,
+                })
+                addUndirectedEdge(srcId, plumbId, {
+                  isWallEdge: false,
+                  isVerticalTransition: true,
+                  baseCostWeight: COST_LAYER_TRANSITION,
+                })
+                addUndirectedEdge(plumbId, cornerId, {
+                  isWallEdge: false,
+                  isVerticalTransition: false,
+                  baseCostWeight: COST_LAYER_TRANSITION,
+                  bandOverride: targetVertex.band,
+                })
+                addUndirectedEdge(cornerId, tid, {
+                  isWallEdge: false,
+                  isVerticalTransition: false,
+                  baseCostWeight: COST_LAYER_TRANSITION,
+                  bandOverride: targetVertex.band,
+                })
+                return true
+              }
+            }
+          }
         }
       }
 
@@ -1359,7 +1418,7 @@ export function compileLegalCavityGraph(
       }
       addUndirectedEdge(srcId, tid, {
         isWallEdge: false,
-        isVerticalTransition: true,
+        isVerticalTransition: dy > 1e-3,
         baseCostWeight: COST_LAYER_TRANSITION,
       })
       return true
@@ -1434,6 +1493,7 @@ export function findLegalWallRiserPier(
   fromY: number,
   toY: number,
 ): WallRiserPier | null {
+  if (!Number.isFinite(desiredT) || !Number.isFinite(fromY) || !Number.isFinite(toY)) return null
   const piers = graph.wallRiserPiers.get(wallId)
   if (!piers || piers.length === 0) return null
 

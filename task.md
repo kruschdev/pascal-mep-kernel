@@ -36,3 +36,30 @@
 ## 🔍 Phase 4 Clean-Eyes Re-Audit Polish
 - [x] `P4-PMK-01`: Guard `connectToNearestInLayer` orthogonal decomposition with `horizDist > 0.002` so near-plumb (`< 0.5 mm`) offsets never produce a zero-length `round3` horizontal leg — `src/router/cavity-graph.ts:1241-1260`
 - [x] `P4-PMK-02`: Split `startExterior` / `endExterior` in `shapeEuclideanCavity` so an exterior start never leaks `skipExteriorEndpointMarginM` onto an interior waypoint shortcutting to an interior goal — `src/router/shortest-path.ts:1501-1565, 2013-2040`
+
+---
+
+## Round 3 Clean-Eyes Audit (`2026-11-29`)
+
+### 🔴 Bugs (11)
+- [x] `R3-BUG-01`: Scope `skipExteriorEndpointMarginM` strictly to terminal polyline endpoints in `pathCrossesOutdoorVoid` and enforce exact boundary sampling & `< 0.25 m` stub margin in `isSegmentInside` — `src/anatomy/footprint.ts`
+- [x] `R3-BUG-02`: Reject grazing exterior segments in `clipSegmentToPolygon2D` unless strictly interior or both sub-interval endpoints lie within boundary tolerance — `src/anatomy/footprint.ts`
+- [x] `R3-BUG-03`: Enforce `minHorizontalElevationM` in `finalizeRouteResult` across all routing modes (not only `non-descending-vent`) — `src/router/shortest-path.ts`
+- [x] `R3-BUG-04`: Reject `'non-descending-vent'` routes with `from[1] > to[1] + UPHILL_TOL_M` or segments exceeding `tieInY` (IPC 905.2) in `finalizeRouteResult` — `src/router/shortest-path.ts`
+- [x] `R3-BUG-05`: Retain best `hardClean` splice per distinct entry/exit direction bucket in `evaluateSpliceBatch` & `runConstrainedAStar` — `src/router/shortest-path.ts`
+- [x] `R3-BUG-06`: Forward `hasExteriorEndpoint` to `directShortcut` in `routeInLegalCavities` instead of hardcoding `false` — `src/router/shortest-path.ts`
+- [x] `R3-BUG-07`: Clamp `subFloorElevationM` strictly below floor clearance (`<= -Math.max(halfY, 0.05)`) in `compileLegalCavityGraph` — `src/router/cavity-graph.ts`
+- [x] `R3-BUG-08`: Handle `dy <= 1e-3` orthogonally inside `connectToNearestInLayer` (`preferOrthogonal`) instead of emitting skewed 2D diagonals tagged `isVerticalTransition: true` — `src/router/cavity-graph.ts`
+- [x] `R3-BUG-09`: Make `compareLevelsVertically` overflow-free and precision-safe for large finite floats (`|v| >= 1e9`) — `src/anatomy/levels.ts`
+- [x] `R3-BUG-10`: Derive `aabb` from `params.prism.aabb` when `params.prism` is provided in `TradeOccupancyGrid.reserveBox` — `src/anatomy/occupancy.ts`
+- [x] `R3-BUG-11`: Check `visited.has(pid)` and `parent.type === 'level'` before matching `levelId` in `belongsToLevel` (preserving dangling `parentId` matching) — `src/anatomy/levels.ts`
+
+### 🟠 Edge Cases & Soundness Hardening (4)
+- [x] `R3-OPT-01`: Cap `minBaseWeight` at `<= 1.0` in `routeInLegalCavities` so A* heuristic remains strictly admissible against goal splices — `src/router/shortest-path.ts`
+- [x] `R3-OPT-02`: Guard non-finite inputs & inverted bounds in `segmentIntersectsAabb3`, `createOrientedPrismY`, `clampPointInset`, and `findLegalWallRiserPier` — `src/types.ts`, `src/anatomy/footprint.ts`, `src/router/cavity-graph.ts`
+- [x] `R3-OPT-03`: Fail closed on explicitly provided non-finite (`NaN`/`±Infinity`) candidate measurements across all Layer 3 rule evaluators — `src/rules/evaluator.ts`
+- [x] `R3-OPT-04`: Clamp `framedSillYM <= headYM` in `extractCanonicalWallOpenings` for short curb walls (`< 0.08 m`) — `src/anatomy/openings.ts`
+
+### 🟡 Consistency & Parity (2)
+- [x] `R3-CON-01`: Add Framing X-Ray hidden-wall height fallback (`maxHiddenWallHeightByLevel`) to `resolveLowerWalledLevelsSummary` — `src/anatomy/levels.ts`
+- [x] `R3-CON-02`: Deduplicate consecutive equal rounded vertices after `roundVec3` in `routeInLegalCavities` — `src/router/shortest-path.ts`

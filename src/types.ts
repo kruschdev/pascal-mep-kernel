@@ -176,6 +176,7 @@ export function segmentIntersectsAabb3(
   margin: number | Vec3 = 0,
   eps = 1e-6,
 ): boolean {
+  if (!isVec3(a) || !isVec3(b) || !Number.isFinite(eps)) return false
   const [mx, my, mz] = typeof margin === 'number' ? [margin, margin, margin] : margin
   const minX = box.minX - mx
   const maxX = box.maxX + mx
@@ -184,7 +185,17 @@ export function segmentIntersectsAabb3(
   const minZ = box.minZ - mz
   const maxZ = box.maxZ + mz
 
-  if (minX > maxX + eps || minY > maxY + eps || minZ > maxZ + eps) {
+  if (
+    !Number.isFinite(minX) ||
+    !Number.isFinite(maxX) ||
+    !Number.isFinite(minY) ||
+    !Number.isFinite(maxY) ||
+    !Number.isFinite(minZ) ||
+    !Number.isFinite(maxZ) ||
+    minX > maxX ||
+    minY > maxY ||
+    minZ > maxZ
+  ) {
     return false
   }
 
@@ -229,7 +240,13 @@ export function createOrientedPrismY(params: {
   yMin: number
   yMax: number
 }): OrientedPrismY {
-  const { centerX, centerZ, lxMin, lxMax, lzMin, lzMax, yMin, yMax } = params
+  const { centerX, centerZ } = params
+  const lxMin = Math.min(params.lxMin, params.lxMax)
+  const lxMax = Math.max(params.lxMin, params.lxMax)
+  const lzMin = Math.min(params.lzMin, params.lzMax)
+  const lzMax = Math.max(params.lzMin, params.lzMax)
+  const yMin = Math.min(params.yMin, params.yMax)
+  const yMax = Math.max(params.yMin, params.yMax)
   const rawCos = Number.isFinite(params.cos) ? params.cos : 1
   const rawSin = Number.isFinite(params.sin) ? params.sin : 0
   const rotLen = Math.hypot(rawCos, rawSin)

@@ -570,6 +570,7 @@ type SpliceConnection = {
   readonly band: CavityBand
   readonly isWallEdge: boolean
   readonly hardClean: PolylineEval | null
+  readonly hardCleanByDir: readonly PolylineEval[]
   readonly bestFallback: PolylineEval
 }
 
@@ -611,14 +612,12 @@ function evaluateSpliceBatch(
 
     let bestClean: PolylineEval | null = null
     let bestCleanScore = Number.POSITIVE_INFINITY
+    const bestCleanByDir = new Map<number, { readonly ev: PolylineEval; readonly score: number }>()
     let bestAny: PolylineEval | null = null
     let bestAnyScore = Number.POSITIVE_INFINITY
 
     for (let ri = 0; ri < ranked.length; ri++) {
       const cand = ranked[ri]!
-      if (bestClean !== null && cand.rawLen >= bestCleanScore - 1e-9) {
-        break
-      }
       const ev = evaluatePolyline(cand.pts, ctx, endpointExterior)
       const baseScore = ev.lengthM + ev.internalBendDeg * BEND_COST_PER_DEG
       const bendExcessPen =
@@ -628,9 +627,18 @@ function evaluateSpliceBatch(
       const totalScore = baseScore + bendExcessPen + evalPenalty(ev)
       const bendOk = validMaxBend === undefined || ev.internalBendDeg <= validMaxBend + 1e-3
 
-      if (isHardClean(ev) && bendOk && baseScore < bestCleanScore) {
-        bestClean = ev
-        bestCleanScore = baseScore
+      if (isHardClean(ev) && bendOk) {
+        if (baseScore < bestCleanScore) {
+          bestClean = ev
+          bestCleanScore = baseScore
+        }
+        // Preserve best clean splice per distinct join direction so alternate L-orientations
+        // that align with incident graph edges are never discarded under tight `maxBendDegrees`.
+        const joinBucket = dirToBucket(role === 'enter' ? ev.lastDir : ev.firstDir)
+        const existingDir = bestCleanByDir.get(joinBucket)
+        if (!existingDir || baseScore < existingDir.score) {
+          bestCleanByDir.set(joinBucket, { ev, score: baseScore })
+        }
       }
       if (totalScore < bestAnyScore) {
         bestAny = ev
@@ -639,11 +647,15 @@ function evaluateSpliceBatch(
     }
 
     if (bestAny) {
+      const hardCleanByDir = [...bestCleanByDir.values()]
+        .sort((x, y) => x.score - y.score)
+        .map((x) => x.ev)
       results.push({
         vertexId: v.id,
         band: v.band,
         isWallEdge: WALL_BANDS.has(v.band),
         hardClean: bestClean,
+        hardCleanByDir,
         bestFallback: bestAny,
       })
     }
@@ -1126,45 +1138,52 @@ function runConstrainedAStar(params: {
 
       // Dynamic start splices into legal cavity vertices
       for (const splice of startSplices) {
-        const ev = allowDegraded ? (splice.hardClean ?? splice.bestFallback) : splice.hardClean
-        if (!ev) continue
-        const bend = ev.internalBendDeg
-        if (!allowDegraded && maxBendDeg !== undefined && bend > maxBendDeg + 1e-3) continue
+        const spliceVariants =
+          splice.hardCleanByDir.length > 0
+            ? splice.hardCleanByDir
+            : allowDegraded
+              ? [splice.bestFallback]
+              : []
+        for (let si = 0; si < spliceVariants.length; si++) {
+          const ev = spliceVariants[si]!
+          const bend = ev.internalBendDeg
+          if (!allowDegraded && maxBendDeg !== undefined && bend > maxBendDeg + 1e-3) continue
 
-        const bendExcessPen =
-          maxBendDeg !== undefined && bend > maxBendDeg + 1e-3
-            ? (200 * (bend - maxBendDeg)) / 90
-            : 0
-        const penalty = allowDegraded ? evalPenalty(ev) : 0
-        const gNext =
-          ev.lengthM * wallFactorFor(splice.isWallEdge) +
-          bend * BEND_COST_PER_DEG +
-          bendExcessPen +
-          penalty
+          const bendExcessPen =
+            maxBendDeg !== undefined && bend > maxBendDeg + 1e-3
+              ? (200 * (bend - maxBendDeg)) / 90
+              : 0
+          const penalty = allowDegraded ? evalPenalty(ev) : 0
+          const gNext =
+            ev.lengthM * wallFactorFor(splice.isWallEdge) +
+            bend * BEND_COST_PER_DEG +
+            bendExcessPen +
+            penalty
 
-        const bucket = dirToBucket(ev.lastDir)
-        const nextKey = splice.vertexId * DIR_BUCKETS + bucket
-        const entrySeq = nextSeq++
-        if (tryAcceptLabel(nextKey, gNext, bend, entrySeq)) {
-          const v = graph.vertices[splice.vertexId]!
-          parentState.set(entrySeq, {
-            prevSeq: cur.seq,
-            prevNode: START_ID,
-            points: ev.points,
-            band: splice.band,
-            wallId: v.wallId,
-          })
-          const h = dist3(v.pos, to) * minWeightScale
-          heap.push({
-            f: gNext + h,
-            g: gNext,
-            seq: entrySeq,
-            nodeId: splice.vertexId,
-            dirBucket: bucket,
-            dir: ev.lastDir,
-            bendDeg: bend,
-            stateKey: nextKey,
-          })
+          const bucket = dirToBucket(ev.lastDir)
+          const nextKey = splice.vertexId * DIR_BUCKETS + bucket
+          const entrySeq = nextSeq++
+          if (tryAcceptLabel(nextKey, gNext, bend, entrySeq)) {
+            const v = graph.vertices[splice.vertexId]!
+            parentState.set(entrySeq, {
+              prevSeq: cur.seq,
+              prevNode: START_ID,
+              points: ev.points,
+              band: splice.band,
+              wallId: v.wallId,
+            })
+            const h = dist3(v.pos, to) * minWeightScale
+            heap.push({
+              f: gNext + h,
+              g: gNext,
+              seq: entrySeq,
+              nodeId: splice.vertexId,
+              dirBucket: bucket,
+              dir: ev.lastDir,
+              bendDeg: bend,
+              stateKey: nextKey,
+            })
+          }
         }
       }
       continue
@@ -1176,8 +1195,14 @@ function runConstrainedAStar(params: {
     // 1. Try exiting to `GOAL_ID` via dynamic goal splice
     const goalSplice = goalSplicesByVertex.get(cur.nodeId)
     if (goalSplice) {
-      const ev = allowDegraded ? (goalSplice.hardClean ?? goalSplice.bestFallback) : goalSplice.hardClean
-      if (ev) {
+      const goalVariants =
+        goalSplice.hardCleanByDir.length > 0
+          ? goalSplice.hardCleanByDir
+          : allowDegraded
+            ? [goalSplice.bestFallback]
+            : []
+      for (let gi = 0; gi < goalVariants.length; gi++) {
+        const ev = goalVariants[gi]!
         const joinTurn = turnAngleDeg(cur.dir, ev.firstDir)
         const nextBend = cur.bendDeg + joinTurn + ev.internalBendDeg
         if (allowDegraded || maxBendDeg === undefined || nextBend <= maxBendDeg + 1e-3) {
@@ -1894,14 +1919,15 @@ export function routeInLegalCavities(params: RouteInLegalCavitiesParams): Cavity
     })
   }
 
-  // Compute strictly admissible heuristic weight factor from graph edge weights (`OPT-K23-02`)
+  // Compute strictly admissible heuristic weight factor from graph edge weights (`OPT-K23-02`).
+  // Cap at <= 1.0 because dynamic goal splices and direct shortcuts use implicit baseCostWeight = 1.0.
   let minBaseWeight = 1
   if (
     typeof graph.minBaseWeight === 'number' &&
     Number.isFinite(graph.minBaseWeight) &&
     graph.minBaseWeight > 0
   ) {
-    minBaseWeight = graph.minBaseWeight
+    minBaseWeight = Math.min(1, graph.minBaseWeight)
   } else {
     for (let u = 0; u < graph.adjacency.length; u++) {
       const edges = graph.adjacency[u]
@@ -1916,6 +1942,10 @@ export function routeInLegalCavities(params: RouteInLegalCavitiesParams): Cavity
   }
   const minWeightScale = Math.max(1e-6, minBaseWeight * (request.preferWallFollowing ? 0.85 : 1.0))
 
+  const startExterior = !footprint.isPointInside(from[0], from[2])
+  const endExterior = !footprint.isPointInside(to[0], to[2])
+  const hasExteriorEndpoint = startExterior || endExterior
+
   // Evaluate optional legal direct same-cavity shortcut
   const sharedDirect = resolveSharedDirectBand(from, to, graph, walls, allowedBandSet, request.mode)
   const skipWallDirectForStagger =
@@ -1926,7 +1956,7 @@ export function routeInLegalCavities(params: RouteInLegalCavitiesParams): Cavity
   const directShortcut =
     sharedDirect && !skipWallDirectForStagger
       ? {
-          eval: evaluatePolyline([from, to], ctx, false),
+          eval: evaluatePolyline([from, to], ctx, hasExteriorEndpoint),
           band: sharedDirect.band,
           isWall: sharedDirect.isWall,
         }
@@ -2011,9 +2041,6 @@ export function routeInLegalCavities(params: RouteInLegalCavitiesParams): Cavity
   }
 
   // Physics-mode post-shaping
-  const startExterior = !footprint.isPointInside(from[0], from[2])
-  const endExterior = !footprint.isPointInside(to[0], to[2])
-  const hasExteriorEndpoint = startExterior || endExterior
   let shapedPath: readonly Vec3[] = compactPolyline(rawPath)
   let slopeInPerFt: number | undefined
 
@@ -2046,8 +2073,15 @@ export function routeInLegalCavities(params: RouteInLegalCavitiesParams): Cavity
     shapedPath = shapeNonDescendingVent(shapedPath, from, to, minHorizY, ctx, hasExteriorEndpoint)
   }
 
-  // Ensure non-empty >=2-point rounded finite path
-  const roundedPath: Vec3[] = shapedPath.map(roundVec3)
+  // Ensure non-empty >=2-point rounded finite path with no consecutive duplicate vertices
+  const roundedPath: Vec3[] = []
+  for (let i = 0; i < shapedPath.length; i++) {
+    const pt = roundVec3(shapedPath[i]!)
+    const prev = roundedPath[roundedPath.length - 1]
+    if (!prev || prev[0] !== pt[0] || prev[1] !== pt[1] || prev[2] !== pt[2]) {
+      roundedPath.push(pt)
+    }
+  }
   if (roundedPath.length === 0) {
     roundedPath.push(roundVec3(from), roundVec3(to))
   } else if (roundedPath.length === 1) {
@@ -2143,8 +2177,25 @@ function finalizeRouteResult(params: {
     Number.isFinite(request.maxBendDegrees) &&
     bendDegrees > request.maxBendDegrees + 1e-2
 
+  const minHorizY =
+    typeof request.minHorizontalElevationM === 'number' &&
+    Number.isFinite(request.minHorizontalElevationM)
+      ? request.minHorizontalElevationM
+      : undefined
+
   let physicsViolation = false
-  if (request.mode === 'gravity-slope' && path.length >= 2) {
+  if (minHorizY !== undefined && path.length >= 2) {
+    for (let i = 1; i < path.length; i++) {
+      const a = path[i - 1]!
+      const b = path[i]!
+      if (distXZ(a, b) > 0.01 && (a[1] < minHorizY - 1e-3 || b[1] < minHorizY - 1e-3)) {
+        physicsViolation = true
+        break
+      }
+    }
+  }
+
+  if (!physicsViolation && request.mode === 'gravity-slope' && path.length >= 2) {
     const fromY = sanitizedFrom[1]
     const toY = sanitizedTo[1]
     const slopeRatio =
@@ -2172,25 +2223,23 @@ function finalizeRouteResult(params: {
         physicsViolation = true
       }
     }
-  } else if (request.mode === 'non-descending-vent' && path.length >= 2) {
+  } else if (!physicsViolation && request.mode === 'non-descending-vent' && path.length >= 2) {
+    const fromY = sanitizedFrom[1]
     const toY = sanitizedTo[1]
-    const minHorizY =
-      typeof request.minHorizontalElevationM === 'number' &&
-      Number.isFinite(request.minHorizontalElevationM)
-        ? request.minHorizontalElevationM
-        : undefined
-    for (let i = 1; i < path.length; i++) {
+    const ceilingEnforced = minHorizY === undefined || minHorizY <= toY + UPHILL_TOL_M
+    if (fromY > toY + UPHILL_TOL_M) {
+      physicsViolation = true
+    }
+    for (let i = 1; !physicsViolation && i < path.length; i++) {
       const a = path[i - 1]!
       const b = path[i]!
       if (b[1] - a[1] < -UPHILL_TOL_M) {
         physicsViolation = true
         break
       }
-      if (minHorizY !== undefined && distXZ(a, b) > 0.01) {
-        if (a[1] < minHorizY - 1e-3 || b[1] < minHorizY - 1e-3) {
-          physicsViolation = true
-          break
-        }
+      if (ceilingEnforced && (a[1] > toY + UPHILL_TOL_M || b[1] > toY + UPHILL_TOL_M)) {
+        physicsViolation = true
+        break
       }
     }
     if (!physicsViolation) {

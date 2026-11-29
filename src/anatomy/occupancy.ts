@@ -1429,7 +1429,7 @@ export class TradeOccupancyGrid {
       priorityRank: TRADE_PRIORITY_RANK[params.trade],
       kind: params.kind,
       label: params.label ?? `${params.kind} (${nodeId})`,
-      aabb: params.aabb,
+      aabb: params.prism ? params.prism.aabb : params.aabb,
       ...(params.prism ? { prism: params.prism } : {}),
       requiredClearanceM: clearanceM,
     })

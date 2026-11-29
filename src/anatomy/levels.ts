@@ -85,11 +85,10 @@ export function belongsToLevel(
   let cur: SceneNodeLike | undefined = node
   while (cur?.parentId) {
     const pid: string = cur.parentId
-    if (pid === levelId) return true
     if (visited.has(pid)) break
     visited.add(pid)
     const parent: SceneNodeLike | undefined = nodes[pid]
-    if (!parent) return false
+    if (!parent) return pid === levelId
     if (parent.type === 'level') return parent.id === levelId
     cur = parent
   }
@@ -155,15 +154,28 @@ export function levelSortOrder(level: SceneNodeLike | undefined): number {
   return 0
 }
 
-function quantizeVerticalKey(value: unknown): number {
-  return typeof value === 'number' && Number.isFinite(value) ? Math.round(value * 1e6) : 0
+const QUANTIZE_LIMIT = 1e9
+
+function normalizeVerticalScalar(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : 0
+}
+
+function compareVerticalScalars(aRaw: unknown, bRaw: unknown): number {
+  const a = normalizeVerticalScalar(aRaw)
+  const b = normalizeVerticalScalar(bRaw)
+  if (Math.abs(a) < QUANTIZE_LIMIT && Math.abs(b) < QUANTIZE_LIMIT) {
+    const diff = Math.round(a * 1e6) - Math.round(b * 1e6)
+    return diff !== 0 ? diff / 1e6 : 0
+  }
+  return a < b ? -1 : a > b ? 1 : 0
 }
 
 /**
  * Strict vertical comparator between two level nodes (`< 0` means `a` is below `b`).
  * Uses a canonical quantized 4-tuple `[levelSortOrder, elevation, baseElevation, index]`
- * so ordering is strictly transitive (a valid strict weak ordering for `Array.prototype.sort`)
- * while always ranking explicit `level` ordinal before `elevation` / `baseElevation` / `index` (`INV-MEP-04`).
+ * so ordering is strictly transitive and overflow-free (a valid strict weak ordering for
+ * `Array.prototype.sort`) while always ranking explicit `level` ordinal before
+ * `elevation` / `baseElevation` / `index` (`INV-MEP-04`).
  */
 export function compareLevelsVertically(
   a: SceneNodeLike | undefined,
@@ -173,17 +185,17 @@ export function compareLevelsVertically(
   if (!a) return -1
   if (!b) return 1
 
-  const pDiff = quantizeVerticalKey(levelSortOrder(a)) - quantizeVerticalKey(levelSortOrder(b))
-  if (pDiff !== 0) return pDiff / 1e6
+  const pDiff = compareVerticalScalars(levelSortOrder(a), levelSortOrder(b))
+  if (pDiff !== 0) return pDiff
 
-  const eDiff = quantizeVerticalKey(a.elevation) - quantizeVerticalKey(b.elevation)
-  if (eDiff !== 0) return eDiff / 1e6
+  const eDiff = compareVerticalScalars(a.elevation, b.elevation)
+  if (eDiff !== 0) return eDiff
 
-  const bDiff = quantizeVerticalKey(a.baseElevation) - quantizeVerticalKey(b.baseElevation)
-  if (bDiff !== 0) return bDiff / 1e6
+  const bDiff = compareVerticalScalars(a.baseElevation, b.baseElevation)
+  if (bDiff !== 0) return bDiff
 
-  const iDiff = quantizeVerticalKey(a.index) - quantizeVerticalKey(b.index)
-  if (iDiff !== 0) return iDiff / 1e6
+  const iDiff = compareVerticalScalars(a.index, b.index)
+  if (iDiff !== 0) return iDiff
 
   return 0
 }
@@ -197,6 +209,7 @@ type LevelHierarchyIndex = {
   readonly buildingByLevelId: ReadonlyMap<string, string | null>
   readonly walledLevelIds: ReadonlySet<string>
   readonly maxWallHeightByLevel: ReadonlyMap<string, number>
+  readonly maxHiddenWallHeightByLevel: ReadonlyMap<string, number>
 }
 
 function sameBuildingId(
@@ -230,6 +243,7 @@ function buildLevelHierarchyIndex(
   const buildingByChildLevel = new Map<string, string>()
   const walledLevelIds = new Set<string>()
   const maxWallHeightByLevel = new Map<string, number>()
+  const maxHiddenWallHeightByLevel = new Map<string, number>()
 
   for (const n of Object.values(nodes)) {
     if (n.type === 'level') {
@@ -241,12 +255,19 @@ function buildLevelHierarchyIndex(
         }
       }
     } else if (n.type === 'wall') {
-      if (!includeHiddenWalls && n.visible === false) continue
       const lid = resolveNodeLevelId(nodes, n, { allowDanglingParentId: false })
       if (!lid) continue
-      walledLevelIds.add(lid)
       const h = n.height
-      if (typeof h === 'number' && Number.isFinite(h) && h > 1.5 && h <= 12) {
+      const validFullHeight = typeof h === 'number' && Number.isFinite(h) && h > 1.5 && h <= 12
+      if (n.visible === false && !includeHiddenWalls) {
+        if (validFullHeight) {
+          const prevHidden = maxHiddenWallHeightByLevel.get(lid) ?? 0
+          if (h > prevHidden) maxHiddenWallHeightByLevel.set(lid, h)
+        }
+        continue
+      }
+      walledLevelIds.add(lid)
+      if (validFullHeight) {
         const prev = maxWallHeightByLevel.get(lid) ?? 0
         if (h > prev) maxWallHeightByLevel.set(lid, h)
       }
@@ -273,7 +294,13 @@ function buildLevelHierarchyIndex(
     buildingByLevelId.set(lvl.id, bId)
   }
 
-  const idx: LevelHierarchyIndex = { levels, buildingByLevelId, walledLevelIds, maxWallHeightByLevel }
+  const idx: LevelHierarchyIndex = {
+    levels,
+    buildingByLevelId,
+    walledLevelIds,
+    maxWallHeightByLevel,
+    maxHiddenWallHeightByLevel,
+  }
   if (includeHiddenWalls) {
     entry.all = idx
   } else {
@@ -478,10 +505,14 @@ export function resolveLowerWalledLevelsSummary(
   let cumulativeBelowHeightM = 0
   for (const lvl of lower) {
     const maxWallH = idx.maxWallHeightByLevel.get(lvl.id) ?? 0
+    const maxHiddenWallH = idx.maxHiddenWallHeightByLevel.get(lvl.id) ?? 0
     if (maxWallH > 0) {
       cumulativeBelowHeightM += maxWallH
     } else if (typeof lvl.height === 'number' && Number.isFinite(lvl.height) && lvl.height > 1.5 && lvl.height <= 12) {
       cumulativeBelowHeightM += lvl.height
+    } else if (maxHiddenWallH > 0) {
+      // Framing X-Ray fallback: match `resolveLevelHeightM` when visible walls are pony/curb walls
+      cumulativeBelowHeightM += maxHiddenWallH
     } else {
       cumulativeBelowHeightM += 2.7
     }

@@ -292,7 +292,7 @@ function extractCanonicalWallOpeningsFromCandidates(
     const headYM = Math.min(wallHeightM, Math.max(rawSillYM + 0.1, rawSillYM + rawH))
     const heightM = headYM - rawSillYM
     if (heightM < 0.02) continue
-    const framedSillYM = kind === 'door' ? 0 : Math.max(0.08, rawSillYM)
+    const framedSillYM = kind === 'door' ? 0 : Math.min(headYM, Math.max(0.08, rawSillYM))
 
     const centerX = sx + ux * uCenterM
     const centerZ = sz + uz * uCenterM

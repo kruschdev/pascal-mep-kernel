@@ -163,24 +163,34 @@ function evaluateProhibitedZone(
 
   // 3. Require placement below ceiling plane (prohibited in attic)
   if (params.requireBelowCeilingForAttic) {
-    if (candidate.ceilingHeightM !== undefined && Number.isFinite(candidate.ceilingHeightM)) {
-      const y = candidateFiniteY(candidate)
-      const maxAllowedY = resolveThreshold(
-        candidate.ceilingHeightM,
-        rule.placementMarginM,
-        'max',
-        mode,
-      )
-      if (y === null || y > maxAllowedY) {
+    if (candidate.ceilingHeightM !== undefined) {
+      if (!Number.isFinite(candidate.ceilingHeightM)) {
         violations.push(
           makeViolation(
             rule,
             candidate,
-            y === null
-              ? `${candidate.kind} has non-finite elevation (${String(candidate.pos[1])}) and fails ceiling limit ${round3(maxAllowedY)}m (${rule.codeRef}).`
-              : `${candidate.kind} elevation ${round3(y)}m exceeds ceiling limit ${round3(maxAllowedY)}m (${rule.codeRef}).`,
+            `${candidate.kind} has non-finite ceiling height (${String(candidate.ceilingHeightM)}) and fails attic/ceiling check (${rule.codeRef}).`,
           ),
         )
+      } else {
+        const y = candidateFiniteY(candidate)
+        const maxAllowedY = resolveThreshold(
+          candidate.ceilingHeightM,
+          rule.placementMarginM,
+          'max',
+          mode,
+        )
+        if (y === null || y > maxAllowedY) {
+          violations.push(
+            makeViolation(
+              rule,
+              candidate,
+              y === null
+                ? `${candidate.kind} has non-finite elevation (${String(candidate.pos[1])}) and fails ceiling limit ${round3(maxAllowedY)}m (${rule.codeRef}).`
+                : `${candidate.kind} elevation ${round3(y)}m exceeds ceiling limit ${round3(maxAllowedY)}m (${rule.codeRef}).`,
+            ),
+          )
+        }
       }
     } else if (roomNorm === 'attic' && !roomProhibited) {
       violations.push(
@@ -238,11 +248,20 @@ function evaluateFixtureKeepout(
   const violations: RuleViolation[] = []
   for (const fx of nearFixtures) {
     if (!matchesAnyToken(fx.kind, params.fixtureKinds)) continue
-    if (!Number.isFinite(fx.horizontalDistM)) continue
     if (
       params.respectWallSeparation &&
       (fx.separatedByWall === true || candidate.wallSeparated === true)
     ) {
+      continue
+    }
+    if (!Number.isFinite(fx.horizontalDistM)) {
+      violations.push(
+        makeViolation(
+          rule,
+          candidate,
+          `${candidate.role ?? candidate.kind} has non-finite distance (${String(fx.horizontalDistM)}) from "${fx.kind}" (minimum required ${round3(effMinH)}m, ${rule.codeRef}).`,
+        ),
+      )
       continue
     }
 
@@ -383,19 +402,16 @@ function evaluateElevationBand(
       (params.maxYM !== undefined && Number.isFinite(params.maxYM)) ||
       (params.minAboveFloodRimM !== undefined &&
         Number.isFinite(params.minAboveFloodRimM) &&
-        candidate.floodRimM !== undefined &&
-        Number.isFinite(candidate.floodRimM)) ||
+        candidate.floodRimM !== undefined) ||
       (params.maxHandleHeightM !== undefined &&
         Number.isFinite(params.maxHandleHeightM) &&
         !hasExplicitHandleY) ||
       (params.roofMarginM !== undefined &&
         Number.isFinite(params.roofMarginM) &&
-        candidate.roofSurfaceYM !== undefined &&
-        Number.isFinite(candidate.roofSurfaceYM)) ||
+        candidate.roofSurfaceYM !== undefined) ||
       (params.atticThresholdOffsetM !== undefined &&
         Number.isFinite(params.atticThresholdOffsetM) &&
-        candidate.ceilingHeightM !== undefined &&
-        Number.isFinite(candidate.ceilingHeightM))
+        candidate.ceilingHeightM !== undefined)
     if (needsPosY) {
       violations.push(
         makeViolation(
@@ -458,84 +474,118 @@ function evaluateElevationBand(
   if (
     params.minAboveFloodRimM !== undefined &&
     Number.isFinite(params.minAboveFloodRimM) &&
-    candidate.floodRimM !== undefined &&
-    Number.isFinite(candidate.floodRimM)
+    candidate.floodRimM !== undefined
   ) {
-    const effClearance = resolveThreshold(
-      params.minAboveFloodRimM,
-      rule.placementMarginM,
-      'min',
-      mode,
-    )
-    const requiredY = candidate.floodRimM + effClearance
-    if (y < requiredY) {
+    if (!Number.isFinite(candidate.floodRimM)) {
       violations.push(
         makeViolation(
           rule,
           candidate,
-          `${candidate.kind} elevation ${round3(y)}m is below flood-rim minimum ${round3(requiredY)}m (${round3(candidate.floodRimM)}m + ${round3(effClearance)}m, ${rule.codeRef}).`,
+          `${candidate.kind} has non-finite flood-rim elevation (${String(candidate.floodRimM)}) (${rule.codeRef}).`,
         ),
       )
+    } else {
+      const effClearance = resolveThreshold(
+        params.minAboveFloodRimM,
+        rule.placementMarginM,
+        'min',
+        mode,
+      )
+      const requiredY = candidate.floodRimM + effClearance
+      if (y < requiredY) {
+        violations.push(
+          makeViolation(
+            rule,
+            candidate,
+            `${candidate.kind} elevation ${round3(y)}m is below flood-rim minimum ${round3(requiredY)}m (${round3(candidate.floodRimM)}m + ${round3(effClearance)}m, ${rule.codeRef}).`,
+          ),
+        )
+      }
     }
   }
 
   if (params.maxHandleHeightM !== undefined && Number.isFinite(params.maxHandleHeightM)) {
-    const handleY =
-      candidate.handleHeightM !== undefined && Number.isFinite(candidate.handleHeightM)
-        ? candidate.handleHeightM
-        : y
-    const effMaxHandle = resolveThreshold(
-      params.maxHandleHeightM,
-      rule.placementMarginM,
-      'max',
-      mode,
-    )
-    if (handleY > effMaxHandle) {
+    if (candidate.handleHeightM !== undefined && !Number.isFinite(candidate.handleHeightM)) {
       violations.push(
         makeViolation(
           rule,
           candidate,
-          `${candidate.kind} handle height ${round3(handleY)}m exceeds maximum ${round3(effMaxHandle)}m (${rule.codeRef}).`,
+          `${candidate.kind} has non-finite handle height (${String(candidate.handleHeightM)}) (${rule.codeRef}).`,
         ),
       )
+    } else {
+      const handleY = candidate.handleHeightM !== undefined ? candidate.handleHeightM : y
+      const effMaxHandle = resolveThreshold(
+        params.maxHandleHeightM,
+        rule.placementMarginM,
+        'max',
+        mode,
+      )
+      if (handleY > effMaxHandle) {
+        violations.push(
+          makeViolation(
+            rule,
+            candidate,
+            `${candidate.kind} handle height ${round3(handleY)}m exceeds maximum ${round3(effMaxHandle)}m (${rule.codeRef}).`,
+          ),
+        )
+      }
     }
   }
 
   if (
     params.roofMarginM !== undefined &&
     Number.isFinite(params.roofMarginM) &&
-    candidate.roofSurfaceYM !== undefined &&
-    Number.isFinite(candidate.roofSurfaceYM)
+    candidate.roofSurfaceYM !== undefined
   ) {
-    const effRoofMargin = resolveThreshold(params.roofMarginM, rule.placementMarginM, 'min', mode)
-    const maxAllowedY = candidate.roofSurfaceYM - effRoofMargin
-    if (y > maxAllowedY) {
+    if (!Number.isFinite(candidate.roofSurfaceYM)) {
       violations.push(
         makeViolation(
           rule,
           candidate,
-          `${candidate.kind} elevation ${round3(y)}m encroaches on roof surface ${round3(candidate.roofSurfaceYM)}m (required margin ${round3(effRoofMargin)}m, ${rule.codeRef}).`,
+          `${candidate.kind} has non-finite roof surface elevation (${String(candidate.roofSurfaceYM)}) (${rule.codeRef}).`,
         ),
       )
+    } else {
+      const effRoofMargin = resolveThreshold(params.roofMarginM, rule.placementMarginM, 'min', mode)
+      const maxAllowedY = candidate.roofSurfaceYM - effRoofMargin
+      if (y > maxAllowedY) {
+        violations.push(
+          makeViolation(
+            rule,
+            candidate,
+            `${candidate.kind} elevation ${round3(y)}m encroaches on roof surface ${round3(candidate.roofSurfaceYM)}m (required margin ${round3(effRoofMargin)}m, ${rule.codeRef}).`,
+          ),
+        )
+      }
     }
   }
 
   if (
     params.atticThresholdOffsetM !== undefined &&
     Number.isFinite(params.atticThresholdOffsetM) &&
-    candidate.ceilingHeightM !== undefined &&
-    Number.isFinite(candidate.ceilingHeightM)
+    candidate.ceilingHeightM !== undefined
   ) {
-    const atticBoundary = candidate.ceilingHeightM + params.atticThresholdOffsetM
-    const effBoundary = resolveThreshold(atticBoundary, rule.placementMarginM, 'max', mode)
-    if (y > effBoundary) {
+    if (!Number.isFinite(candidate.ceilingHeightM)) {
       violations.push(
         makeViolation(
           rule,
           candidate,
-          `${candidate.kind} elevation ${round3(y)}m exceeds attic threshold ${round3(effBoundary)}m (${rule.codeRef}).`,
+          `${candidate.kind} has non-finite ceiling height (${String(candidate.ceilingHeightM)}) (${rule.codeRef}).`,
         ),
       )
+    } else {
+      const atticBoundary = candidate.ceilingHeightM + params.atticThresholdOffsetM
+      const effBoundary = resolveThreshold(atticBoundary, rule.placementMarginM, 'max', mode)
+      if (y > effBoundary) {
+        violations.push(
+          makeViolation(
+            rule,
+            candidate,
+            `${candidate.kind} elevation ${round3(y)}m exceeds attic threshold ${round3(effBoundary)}m (${rule.codeRef}).`,
+          ),
+        )
+      }
     }
   }
 
@@ -557,49 +607,46 @@ function evaluateWorkingSpace(
 
   const violations: RuleViolation[] = []
 
-  if (
-    candidate.workingSpaceWidthM !== undefined &&
-    Number.isFinite(candidate.workingSpaceWidthM)
-  ) {
+  if (candidate.workingSpaceWidthM !== undefined) {
     const effW = resolveThreshold(params.widthM, rule.placementMarginM, 'min', mode)
-    if (candidate.workingSpaceWidthM < effW) {
+    if (!Number.isFinite(candidate.workingSpaceWidthM) || candidate.workingSpaceWidthM < effW) {
       violations.push(
         makeViolation(
           rule,
           candidate,
-          `${candidate.kind} working space width ${round3(candidate.workingSpaceWidthM)}m is below required ${round3(effW)}m (${rule.codeRef}).`,
+          !Number.isFinite(candidate.workingSpaceWidthM)
+            ? `${candidate.kind} has non-finite working space width (${String(candidate.workingSpaceWidthM)}) (required ${round3(effW)}m, ${rule.codeRef}).`
+            : `${candidate.kind} working space width ${round3(candidate.workingSpaceWidthM)}m is below required ${round3(effW)}m (${rule.codeRef}).`,
         ),
       )
     }
   }
 
-  if (
-    candidate.workingSpaceDepthM !== undefined &&
-    Number.isFinite(candidate.workingSpaceDepthM)
-  ) {
+  if (candidate.workingSpaceDepthM !== undefined) {
     const effD = resolveThreshold(params.depthM, rule.placementMarginM, 'min', mode)
-    if (candidate.workingSpaceDepthM < effD) {
+    if (!Number.isFinite(candidate.workingSpaceDepthM) || candidate.workingSpaceDepthM < effD) {
       violations.push(
         makeViolation(
           rule,
           candidate,
-          `${candidate.kind} working space depth ${round3(candidate.workingSpaceDepthM)}m is below required ${round3(effD)}m (${rule.codeRef}).`,
+          !Number.isFinite(candidate.workingSpaceDepthM)
+            ? `${candidate.kind} has non-finite working space depth (${String(candidate.workingSpaceDepthM)}) (required ${round3(effD)}m, ${rule.codeRef}).`
+            : `${candidate.kind} working space depth ${round3(candidate.workingSpaceDepthM)}m is below required ${round3(effD)}m (${rule.codeRef}).`,
         ),
       )
     }
   }
 
-  if (
-    candidate.workingSpaceHeightM !== undefined &&
-    Number.isFinite(candidate.workingSpaceHeightM)
-  ) {
+  if (candidate.workingSpaceHeightM !== undefined) {
     const effH = resolveThreshold(params.heightM, rule.placementMarginM, 'min', mode)
-    if (candidate.workingSpaceHeightM < effH) {
+    if (!Number.isFinite(candidate.workingSpaceHeightM) || candidate.workingSpaceHeightM < effH) {
       violations.push(
         makeViolation(
           rule,
           candidate,
-          `${candidate.kind} working space headroom ${round3(candidate.workingSpaceHeightM)}m is below required ${round3(effH)}m (${rule.codeRef}).`,
+          !Number.isFinite(candidate.workingSpaceHeightM)
+            ? `${candidate.kind} has non-finite working space headroom (${String(candidate.workingSpaceHeightM)}) (required ${round3(effH)}m, ${rule.codeRef}).`
+            : `${candidate.kind} working space headroom ${round3(candidate.workingSpaceHeightM)}m is below required ${round3(effH)}m (${rule.codeRef}).`,
         ),
       )
     }
@@ -608,8 +655,7 @@ function evaluateWorkingSpace(
   if (
     params.dedicatedOverheadHeightM !== undefined &&
     Number.isFinite(params.dedicatedOverheadHeightM) &&
-    candidate.dedicatedOverheadClearHeightM !== undefined &&
-    Number.isFinite(candidate.dedicatedOverheadClearHeightM)
+    candidate.dedicatedOverheadClearHeightM !== undefined
   ) {
     const effOverhead = resolveThreshold(
       params.dedicatedOverheadHeightM,
@@ -617,12 +663,17 @@ function evaluateWorkingSpace(
       'min',
       mode,
     )
-    if (candidate.dedicatedOverheadClearHeightM < effOverhead) {
+    if (
+      !Number.isFinite(candidate.dedicatedOverheadClearHeightM) ||
+      candidate.dedicatedOverheadClearHeightM < effOverhead
+    ) {
       violations.push(
         makeViolation(
           rule,
           candidate,
-          `${candidate.kind} dedicated overhead clearance ${round3(candidate.dedicatedOverheadClearHeightM)}m is below required ${round3(effOverhead)}m (${rule.codeRef}).`,
+          !Number.isFinite(candidate.dedicatedOverheadClearHeightM)
+            ? `${candidate.kind} has non-finite dedicated overhead clearance (${String(candidate.dedicatedOverheadClearHeightM)}) (required ${round3(effOverhead)}m, ${rule.codeRef}).`
+            : `${candidate.kind} dedicated overhead clearance ${round3(candidate.dedicatedOverheadClearHeightM)}m is below required ${round3(effOverhead)}m (${rule.codeRef}).`,
         ),
       )
     }
@@ -739,15 +790,16 @@ function evaluateRoutingConstraint(
   if (
     params.maxBendDegrees !== undefined &&
     Number.isFinite(params.maxBendDegrees) &&
-    candidate.bendDegrees !== undefined &&
-    Number.isFinite(candidate.bendDegrees)
+    candidate.bendDegrees !== undefined
   ) {
-    if (candidate.bendDegrees > params.maxBendDegrees) {
+    if (!Number.isFinite(candidate.bendDegrees) || candidate.bendDegrees > params.maxBendDegrees) {
       violations.push(
         makeViolation(
           rule,
           candidate,
-          `${systemToken} total bends ${round3(candidate.bendDegrees)}° exceed maximum ${round3(params.maxBendDegrees)}° (${rule.codeRef}).`,
+          !Number.isFinite(candidate.bendDegrees)
+            ? `${systemToken} has non-finite total bends (${String(candidate.bendDegrees)}) (maximum ${round3(params.maxBendDegrees)}°, ${rule.codeRef}).`
+            : `${systemToken} total bends ${round3(candidate.bendDegrees)}° exceed maximum ${round3(params.maxBendDegrees)}° (${rule.codeRef}).`,
         ),
       )
     }
@@ -756,8 +808,7 @@ function evaluateRoutingConstraint(
   if (
     params.minSlopeInPerFt !== undefined &&
     Number.isFinite(params.minSlopeInPerFt) &&
-    candidate.slopeInPerFt !== undefined &&
-    Number.isFinite(candidate.slopeInPerFt)
+    candidate.slopeInPerFt !== undefined
   ) {
     const slopeMarginInPerFt = clampNonNegativeMargin(params.placementSlopeMarginInPerFt)
     const effMinSlope = resolveThreshold(
@@ -766,12 +817,14 @@ function evaluateRoutingConstraint(
       'min',
       mode,
     )
-    if (candidate.slopeInPerFt < effMinSlope) {
+    if (!Number.isFinite(candidate.slopeInPerFt) || candidate.slopeInPerFt < effMinSlope) {
       violations.push(
         makeViolation(
           rule,
           candidate,
-          `${systemToken} slope ${round3(candidate.slopeInPerFt)} in/ft is below minimum ${round3(effMinSlope)} in/ft (${rule.codeRef}).`,
+          !Number.isFinite(candidate.slopeInPerFt)
+            ? `${systemToken} has non-finite slope (${String(candidate.slopeInPerFt)}) (minimum ${round3(effMinSlope)} in/ft, ${rule.codeRef}).`
+            : `${systemToken} slope ${round3(candidate.slopeInPerFt)} in/ft is below minimum ${round3(effMinSlope)} in/ft (${rule.codeRef}).`,
         ),
       )
     }
@@ -780,16 +833,17 @@ function evaluateRoutingConstraint(
   if (
     params.maxEffectiveLengthFt !== undefined &&
     Number.isFinite(params.maxEffectiveLengthFt) &&
-    candidate.effectiveLengthFt !== undefined &&
-    Number.isFinite(candidate.effectiveLengthFt)
+    candidate.effectiveLengthFt !== undefined
   ) {
     const effMaxFt = resolveThreshold(params.maxEffectiveLengthFt, marginFt, 'max', mode)
-    if (candidate.effectiveLengthFt > effMaxFt) {
+    if (!Number.isFinite(candidate.effectiveLengthFt) || candidate.effectiveLengthFt > effMaxFt) {
       violations.push(
         makeViolation(
           rule,
           candidate,
-          `${systemToken} effective length ${round3(candidate.effectiveLengthFt)} ft exceeds maximum ${round3(effMaxFt)} ft (${rule.codeRef}).`,
+          !Number.isFinite(candidate.effectiveLengthFt)
+            ? `${systemToken} has non-finite effective length (${String(candidate.effectiveLengthFt)}) (maximum ${round3(effMaxFt)} ft, ${rule.codeRef}).`
+            : `${systemToken} effective length ${round3(candidate.effectiveLengthFt)} ft exceeds maximum ${round3(effMaxFt)} ft (${rule.codeRef}).`,
         ),
       )
     }
@@ -801,22 +855,22 @@ function evaluateRoutingConstraint(
     candidate.hasCleanout !== true
   ) {
     const runLenFt =
-      candidate.runLengthFt !== undefined && Number.isFinite(candidate.runLengthFt)
-        ? candidate.runLengthFt
-        : candidate.effectiveLengthFt
-    if (runLenFt !== undefined && Number.isFinite(runLenFt)) {
+      candidate.runLengthFt !== undefined ? candidate.runLengthFt : candidate.effectiveLengthFt
+    if (runLenFt !== undefined) {
       const effMaxCleanoutFt = resolveThreshold(
         params.maxLengthFtWithoutCleanout,
         marginFt,
         'max',
         mode,
       )
-      if (runLenFt > effMaxCleanoutFt) {
+      if (!Number.isFinite(runLenFt) || runLenFt > effMaxCleanoutFt) {
         violations.push(
           makeViolation(
             rule,
             candidate,
-            `${systemToken} run length ${round3(runLenFt)} ft exceeds ${round3(effMaxCleanoutFt)} ft without a cleanout (${rule.codeRef}).`,
+            !Number.isFinite(runLenFt)
+              ? `${systemToken} has non-finite run length (${String(runLenFt)}) without a cleanout (limit ${round3(effMaxCleanoutFt)} ft, ${rule.codeRef}).`
+              : `${systemToken} run length ${round3(runLenFt)} ft exceeds ${round3(effMaxCleanoutFt)} ft without a cleanout (${rule.codeRef}).`,
           ),
         )
       }
@@ -826,15 +880,16 @@ function evaluateRoutingConstraint(
   if (
     params.minNominalSizeIn !== undefined &&
     Number.isFinite(params.minNominalSizeIn) &&
-    candidate.nominalSizeIn !== undefined &&
-    Number.isFinite(candidate.nominalSizeIn)
+    candidate.nominalSizeIn !== undefined
   ) {
-    if (candidate.nominalSizeIn < params.minNominalSizeIn) {
+    if (!Number.isFinite(candidate.nominalSizeIn) || candidate.nominalSizeIn < params.minNominalSizeIn) {
       violations.push(
         makeViolation(
           rule,
           candidate,
-          `${systemToken} nominal size ${round3(candidate.nominalSizeIn)}" is below minimum ${round3(params.minNominalSizeIn)}" (${rule.codeRef}).`,
+          !Number.isFinite(candidate.nominalSizeIn)
+            ? `${systemToken} has non-finite nominal size (${String(candidate.nominalSizeIn)}) (minimum ${round3(params.minNominalSizeIn)}", ${rule.codeRef}).`
+            : `${systemToken} nominal size ${round3(candidate.nominalSizeIn)}" is below minimum ${round3(params.minNominalSizeIn)}" (${rule.codeRef}).`,
         ),
       )
     }
@@ -849,13 +904,17 @@ function evaluateWallCavityFit(
   mode: RuleEvaluationMode,
 ): RuleViolation[] {
   const { params } = rule
-  if (
-    candidate.nominalSizeIn === undefined ||
-    !Number.isFinite(candidate.nominalSizeIn) ||
-    candidate.wallThicknessM === undefined ||
-    !Number.isFinite(candidate.wallThicknessM)
-  ) {
+  if (candidate.nominalSizeIn === undefined || candidate.wallThicknessM === undefined) {
     return []
+  }
+  if (!Number.isFinite(candidate.nominalSizeIn) || !Number.isFinite(candidate.wallThicknessM)) {
+    return [
+      makeViolation(
+        rule,
+        candidate,
+        `Non-finite wall-cavity-fit measurement (nominalSizeIn=${String(candidate.nominalSizeIn)}, wallThicknessM=${String(candidate.wallThicknessM)}, ${rule.codeRef}).`,
+      ),
+    ]
   }
 
   if (candidate.nominalSizeIn < params.minPipeNominalIn) {
@@ -893,6 +952,15 @@ function evaluateWindSeismicThreshold(
     candidate.designWindMph !== undefined && Number.isFinite(candidate.designWindMph)
       ? candidate.designWindMph
       : undefined
+  if (candidate.designWindMph !== undefined && !Number.isFinite(candidate.designWindMph)) {
+    violations.push(
+      makeViolation(
+        rule,
+        candidate,
+        `Non-finite design wind speed (${String(candidate.designWindMph)}) (${rule.codeRef}).`,
+      ),
+    )
+  }
   const sdc = candidate.seismicDesignCategory
   const isHighSeismic = sdc !== undefined && matchesAnyToken(sdc, params.highSeismicCategories)
   const isSillBoltSeismic =
@@ -956,20 +1024,22 @@ function evaluateWindSeismicThreshold(
     )
   }
 
-  if (candidate.footingWidthIn !== undefined && Number.isFinite(candidate.footingWidthIn)) {
+  if (candidate.footingWidthIn !== undefined) {
     const effMinFooting = resolveThreshold(params.minFootingWidthIn, marginIn, 'min', mode)
-    if (candidate.footingWidthIn < effMinFooting) {
+    if (!Number.isFinite(candidate.footingWidthIn) || candidate.footingWidthIn < effMinFooting) {
       violations.push(
         makeViolation(
           rule,
           candidate,
-          `Spread footing width ${round3(candidate.footingWidthIn)}" is below minimum ${round3(effMinFooting)}" (${rule.codeRef}).`,
+          !Number.isFinite(candidate.footingWidthIn)
+            ? `Non-finite spread footing width (${String(candidate.footingWidthIn)}) (minimum ${round3(effMinFooting)}", ${rule.codeRef}).`
+            : `Spread footing width ${round3(candidate.footingWidthIn)}" is below minimum ${round3(effMinFooting)}" (${rule.codeRef}).`,
         ),
       )
     }
   }
 
-  if (candidate.bearingIn !== undefined && Number.isFinite(candidate.bearingIn)) {
+  if (candidate.bearingIn !== undefined) {
     let effMinBearing: number
     if (params.minBearingLengthIn !== undefined && Number.isFinite(params.minBearingLengthIn)) {
       const baseMinBearingIn = Math.max(0, params.minBearingLengthIn)
@@ -981,12 +1051,14 @@ function evaluateWindSeismicThreshold(
     } else {
       effMinBearing = resolveThreshold(params.minBearingToleranceIn, marginIn, 'min', mode)
     }
-    if (candidate.bearingIn < effMinBearing) {
+    if (!Number.isFinite(candidate.bearingIn) || candidate.bearingIn < effMinBearing) {
       violations.push(
         makeViolation(
           rule,
           candidate,
-          `Bearing length ${round3(candidate.bearingIn)}" is below minimum ${round3(effMinBearing)}" (${rule.codeRef}).`,
+          !Number.isFinite(candidate.bearingIn)
+            ? `Non-finite bearing length (${String(candidate.bearingIn)}) (minimum ${round3(effMinBearing)}", ${rule.codeRef}).`
+            : `Bearing length ${round3(candidate.bearingIn)}" is below minimum ${round3(effMinBearing)}" (${rule.codeRef}).`,
         ),
       )
     }

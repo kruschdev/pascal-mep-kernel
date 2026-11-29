@@ -306,7 +306,15 @@ export function clipSegmentToPolygon2D(
     const t1 = uniq[i + 1]!
     if (t1 - t0 < 1e-6) continue
     const tm = (t0 + t1) * 0.5
-    if (pointInPolygon2D(a[0] + dx * tm, a[1] + dz * tm, polygon, 1e-4)) {
+    const mx = a[0] + dx * tm
+    const mz = a[1] + dz * tm
+    const insideStrict = pointInPolygon2D(mx, mz, polygon, 0)
+    const insideBoundary =
+      !insideStrict &&
+      pointInPolygon2D(mx, mz, polygon, 1e-4) &&
+      pointInPolygon2D(a[0] + dx * t0, a[1] + dz * t0, polygon, 1e-4) &&
+      pointInPolygon2D(a[0] + dx * t1, a[1] + dz * t1, polygon, 1e-4)
+    if (insideStrict || insideBoundary) {
       const prev = kept[kept.length - 1]
       if (prev && t0 - prev[1] <= 1e-5) prev[1] = t1
       else kept.push([t0, t1])
@@ -1287,10 +1295,12 @@ export function compileLevelFootprint(
     return true
   }
 
-  const isSegmentInside = (
+  const isSegmentInsideWithEndpointSkip = (
     a: Vec3,
     b: Vec3,
-    opts?: FootprintSegmentOptions,
+    opts: FootprintSegmentOptions | undefined,
+    allowStartSkip: boolean,
+    allowEndSkip: boolean,
   ): boolean => {
     if (!isVec3(a) || !isVec3(b)) return false
     const dx = b[0] - a[0]
@@ -1298,33 +1308,48 @@ export function compileLevelFootprint(
     const segLenXZ = Math.hypot(dx, dz)
     if (!Number.isFinite(segLenXZ)) return false
     const rawSkip = opts?.skipExteriorEndpointMarginM
-    const skipMargin = typeof rawSkip === 'number' && Number.isFinite(rawSkip) ? rawSkip : 0
+    const skipMargin =
+      typeof rawSkip === 'number' && Number.isFinite(rawSkip) && rawSkip > 0 ? rawSkip : 0
+    const startSkip = allowStartSkip ? skipMargin : 0
+    const endSkip = allowEndSkip ? skipMargin : 0
 
-    if (skipMargin > 0) {
+    if (startSkip > 0 || endSkip > 0) {
       const aInside = isPointInside(a[0], a[2], opts)
       const bInside = isPointInside(b[0], b[2], opts)
-      if (segLenXZ < 0.25) {
-        return aInside || bInside || isPointInside((a[0] + b[0]) * 0.5, (a[2] + b[2]) * 0.5, opts)
+      if (!aInside && startSkip === 0) return false
+      if (!bInside && endSkip === 0) return false
+      if (segLenXZ < 1e-6) {
+        return aInside || bInside
       }
+
+      const tStart = aInside ? 0 : Math.min(1, startSkip / segLenXZ)
+      const tEnd = bInside ? 1 : Math.max(0, 1 - endSkip / segLenXZ)
+
+      if (tStart > tEnd + 1e-9) {
+        // Both endpoints are exterior and their allowed exterior margins overlap:
+        // require the midpoint to lie inside so wholly-exterior segments fail closed.
+        return isPointInside((a[0] + b[0]) * 0.5, (a[2] + b[2]) * 0.5, opts)
+      }
+
       const rawStep = opts?.stepM
       const stepM = typeof rawStep === 'number' && Number.isFinite(rawStep) ? rawStep : 0.5
-      const steps = Math.max(2, Math.min(1024, Math.ceil(segLenXZ / Math.max(0.1, stepM))))
-      let tested = 0
-      for (let i = 1; i < steps; i++) {
-        const t = i / steps
-        if (!aInside && t * segLenXZ <= skipMargin) continue
-        if (!bInside && (1 - t) * segLenXZ <= skipMargin) continue
-        tested += 1
+      const spanLen = (tEnd - tStart) * segLenXZ
+      const steps =
+        spanLen < 1e-6
+          ? 0
+          : Math.max(1, Math.min(1024, Math.ceil(spanLen / Math.max(0.1, stepM))))
+
+      for (let s = 0; s <= steps; s++) {
+        const t = steps === 0 ? tStart : tStart + ((tEnd - tStart) * s) / steps
+        if (s === 0 && t === 0 && aInside) continue
+        if (s === steps && t === 1 && bInside) continue
         if (!isPointInside(a[0] + dx * t, a[2] + dz * t, opts)) return false
-      }
-      if (tested === 0 && !aInside && !bInside) {
-        return isPointInside((a[0] + b[0]) * 0.5, (a[2] + b[2]) * 0.5, opts)
       }
       return true
     }
 
     if (segLenXZ < 0.02) {
-      return isPointInside(a[0], a[2], opts)
+      return isPointInside(a[0], a[2], opts) && isPointInside(b[0], b[2], opts)
     }
     const rawStep = opts?.stepM
     const stepM = typeof rawStep === 'number' && Number.isFinite(rawStep) ? rawStep : 0.35
@@ -1335,6 +1360,12 @@ export function compileLevelFootprint(
     }
     return true
   }
+
+  const isSegmentInside = (
+    a: Vec3,
+    b: Vec3,
+    opts?: FootprintSegmentOptions,
+  ): boolean => isSegmentInsideWithEndpointSkip(a, b, opts, true, true)
 
   const pathCrossesOutdoorVoid = (
     path: readonly Vec3[],
@@ -1349,7 +1380,19 @@ export function compileLevelFootprint(
             skipExteriorEndpointMarginM: opts?.precedence === 'room-first' ? 0.35 : 0,
           }
     for (let i = 1; i < path.length; i++) {
-      if (!isSegmentInside(path[i - 1]!, path[i]!, effectiveOpts)) return true
+      // Only allow exterior-endpoint skip margin on terminal polyline endpoints (`i === 1`
+      // for start, `i === path.length - 1` for end); intermediate waypoints must stay inside.
+      if (
+        !isSegmentInsideWithEndpointSkip(
+          path[i - 1]!,
+          path[i]!,
+          effectiveOpts,
+          i === 1,
+          i === path.length - 1,
+        )
+      ) {
+        return true
+      }
     }
     return false
   }
@@ -1360,13 +1403,20 @@ export function compileLevelFootprint(
     insetM = 0.12,
     opts?: FootprintPointOptions,
   ): Vec2 => {
+    if (!Number.isFinite(px) || !Number.isFinite(pz)) {
+      if (bounds) {
+        return [round3((bounds.minX + bounds.maxX) * 0.5), round3((bounds.minZ + bounds.maxZ) * 0.5)]
+      }
+      return [0, 0]
+    }
+    const safeInsetM = typeof insetM === 'number' && Number.isFinite(insetM) ? insetM : 0.12
     if (effectiveWalls.length === 0) return [round3(px), round3(pz)]
     if (isPointInside(px, pz, opts)) {
       return [round3(px), round3(pz)]
     }
     const proj = findNearestWallToPoint(px, pz, effectiveWalls)
     if (!proj) return [round3(px), round3(pz)]
-    const stepOff = proj.wall.thicknessM / 2 + Math.max(0.04, insetM)
+    const stepOff = proj.wall.thicknessM / 2 + Math.max(0.04, safeInsetM)
     const posCand: Vec2 = [
       round3(proj.projectedX + proj.wall.nx * stepOff),
       round3(proj.projectedZ + proj.wall.nz * stepOff),
