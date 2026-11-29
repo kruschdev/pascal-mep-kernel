@@ -280,8 +280,9 @@ export function polygonBounds2D(polygon: ReadonlyArray<Vec2>): XzBounds2D | null
   let minZ = Number.POSITIVE_INFINITY
   let maxZ = Number.NEGATIVE_INFINITY
   for (const pt of polygon) {
-    const x = pt[0]
-    const z = pt[1]
+    if (!Array.isArray(pt) || pt.length < 2) continue
+    const x = Number(pt[0])
+    const z = Number(pt[1])
     if (!Number.isFinite(x) || !Number.isFinite(z)) continue
     if (x < minX) minX = x
     if (x > maxX) maxX = x
@@ -302,12 +303,28 @@ export function clipSegmentToPolygon2D(
   polygon: readonly Vec2[],
 ): Array<[number, number]> {
   const n = polygon.length
-  if (n < 3) return []
+  if (
+    n < 3 ||
+    !Number.isFinite(a[0]) ||
+    !Number.isFinite(a[1]) ||
+    !Number.isFinite(b[0]) ||
+    !Number.isFinite(b[1])
+  ) {
+    return []
+  }
+  for (let i = 0; i < n; i++) {
+    const v = polygon[i]
+    if (!Array.isArray(v) || v.length < 2 || !Number.isFinite(v[0]) || !Number.isFinite(v[1])) {
+      return []
+    }
+  }
   const dx = b[0] - a[0]
   const dz = b[1] - a[1]
   const segLen = Math.hypot(dx, dz)
-  if (segLen < 1e-6) return []
+  if (!Number.isFinite(segLen) || segLen < 1e-6) return []
 
+  const segLenSq = segLen * segLen
+  const boundaryTol = 1e-6
   const ts: number[] = [0, 1]
   for (let i = 0; i < n; i++) {
     const v0 = polygon[i]!
@@ -321,15 +338,13 @@ export function clipSegmentToPolygon2D(
       if (t > 1e-7 && t < 1 - 1e-7 && u >= -1e-6 && u <= 1 + 1e-6) {
         ts.push(t)
       }
-    } else {
-      // Collinear edge: project edge endpoints onto segment
-      for (const v of [v0, v1]) {
-        const perp = Math.abs((v[0] - a[0]) * dz - (v[1] - a[1]) * dx) / segLen
-        if (perp <= 1e-4) {
-          const t = ((v[0] - a[0]) * dx + (v[1] - a[1]) * dz) / (segLen * segLen)
-          if (t > 1e-7 && t < 1 - 1e-7) ts.push(t)
-        }
-      }
+    }
+    // Always project any polygon vertex within the unified boundary tolerance onto the segment
+    // so slightly tilted grazing segments cannot skip reflex/concave corners across voids.
+    const perp = Math.abs((v0[0] - a[0]) * dz - (v0[1] - a[1]) * dx) / segLen
+    if (perp <= boundaryTol) {
+      const tProj = ((v0[0] - a[0]) * dx + (v0[1] - a[1]) * dz) / segLenSq
+      if (tProj > 1e-7 && tProj < 1 - 1e-7) ts.push(tProj)
     }
   }
 
@@ -350,9 +365,9 @@ export function clipSegmentToPolygon2D(
     const insideStrict = pointInPolygon2D(mx, mz, polygon, 0)
     const insideBoundary =
       !insideStrict &&
-      pointInPolygon2D(mx, mz, polygon, 1e-4) &&
-      pointInPolygon2D(a[0] + dx * t0, a[1] + dz * t0, polygon, 1e-4) &&
-      pointInPolygon2D(a[0] + dx * t1, a[1] + dz * t1, polygon, 1e-4)
+      pointInPolygon2D(mx, mz, polygon, boundaryTol) &&
+      pointInPolygon2D(a[0] + dx * t0, a[1] + dz * t0, polygon, boundaryTol) &&
+      pointInPolygon2D(a[0] + dx * t1, a[1] + dz * t1, polygon, boundaryTol)
     if (insideStrict || insideBoundary) {
       const prev = kept[kept.length - 1]
       if (prev && t0 - prev[1] <= 1e-5) prev[1] = t1

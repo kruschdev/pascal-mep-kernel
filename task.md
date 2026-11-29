@@ -85,3 +85,16 @@
 ### 🔍 Round 4 Phase 4 Clean-Eyes Re-Audit Polish
 - [x] `P4-R4-01`: Restrict `shapeNonDescendingVent`'s `<= 0.01 m` vertical riser branch to genuinely rising segments (`raw[1] - curY > 1e-3`) so consecutive flat micro-steps cannot compact into `> 0.01 m` horizontal runs below `minHorizontalElevationM` — `src/router/shortest-path.ts`
 - [x] `P4-R4-02`: Reject polygons with any non-finite vertex in `polygonAreaAndCentroid` (`{ areaSqM: 0, centroid: [0, 0] }`) instead of filtering vertices, matching `polygonArea2D` and `pointInPolygon2D` — `src/anatomy/footprint.ts`
+
+---
+
+## Round 5 Clean-Eyes Convergence Audit (`2026-11-29`)
+
+### 🔴 Bugs (4)
+- [x] `R5-BUG-01`: Guard finite inputs and project all near-segment (`<= 1e-4 m`) polygon vertices onto `ts` in `clipSegmentToPolygon2D` so slightly tilted grazing segments cannot bridge concave outdoor voids — `src/anatomy/footprint.ts`
+- [x] `R5-BUG-02`: Guard malformed/null elements and coerce numeric coordinates in `polygonBounds2D` — `src/anatomy/footprint.ts`
+- [x] `R5-BUG-03`: Enable `checkOpenings = true` on `attic -> overhead-plenum` inter-layer transitions in `compileLegalCavityGraph` — `src/router/cavity-graph.ts`
+- [x] `R5-BUG-04`: Align `buildDisconnectedFallbackPath` vertical/terminal thresholds to `1e-4` so fallback paths always terminate accurately on `to` — `src/router/shortest-path.ts`
+
+### 🟠 Edge Cases (1)
+- [x] `R5-OPT-01`: Add `(!baseEval.physicsHardOk || testEval.physicsHardOk)` guard in `applyLateralStagger` — `src/router/shortest-path.ts`

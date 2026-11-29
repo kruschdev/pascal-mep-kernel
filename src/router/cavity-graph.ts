@@ -1470,7 +1470,7 @@ export function compileLegalCavityGraph(
   // Connect attic vertices down to overhead-plenum vertices (crucial under sloped eaves/hips)
   for (let i = 0; i < atticLayer.vertexIds.length; i++) {
     const avId = atticLayer.vertexIds[i]!
-    connectToNearestInLayer(avId, plenumLayer.vertexIds, plenumToAtticRadius, true, false, false)
+    connectToNearestInLayer(avId, plenumLayer.vertexIds, plenumToAtticRadius, true, true, false)
   }
 
   // Connect solid wall riser piers down to under-slab layer

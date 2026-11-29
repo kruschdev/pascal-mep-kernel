@@ -1529,7 +1529,8 @@ function applyLateralStagger(
       testEval.clashNodeIds.length <= baseEval.clashNodeIds.length &&
       testEval.openingHits <= baseEval.openingHits &&
       (!baseEval.roofOk || testEval.roofOk) &&
-      (!baseEval.footprintOk || testEval.footprintOk)
+      (!baseEval.footprintOk || testEval.footprintOk) &&
+      (!baseEval.physicsHardOk || testEval.physicsHardOk)
     ) {
       return compacted
     }
@@ -1884,16 +1885,16 @@ function buildDisconnectedFallbackPath(
             : Math.max(from[1], to[1])
 
   const pts: Vec3[] = [from]
-  if (Math.abs(cruiseY - from[1]) > 0.03) {
+  if (Math.abs(cruiseY - from[1]) > 1e-4) {
     pts.push([from[0], cruiseY, from[2]])
   }
-  if (Math.abs(to[0] - from[0]) > 0.03 && Math.abs(to[2] - from[2]) > 0.03) {
+  if (Math.abs(to[0] - from[0]) > 1e-4 && Math.abs(to[2] - from[2]) > 1e-4) {
     pts.push([to[0], cruiseY, from[2]])
   }
-  pts.push([to[0], cruiseY, to[2]])
-  if (Math.abs(to[1] - cruiseY) > 0.03) {
-    pts.push(to)
+  if (Math.abs(to[1] - cruiseY) > 1e-4) {
+    pts.push([to[0], cruiseY, to[2]])
   }
+  pts.push(to)
   return compactPolyline(pts)
 }
 
