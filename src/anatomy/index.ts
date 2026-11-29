@@ -212,9 +212,15 @@ export type BuildingAnatomy = {
   readonly levelIds: readonly string[]
   readonly getLevelHeightM: (levelId: string | null, opts?: ResolveLevelHeightOptions) => number
   readonly getWalls: (levelId: string | null, opts?: ExtractCanonicalWallsOptions) => readonly CanonicalWall[]
-  readonly getOpeningPrisms: (levelId: string | null) => readonly TaggedOpeningPrism[]
+  readonly getOpeningPrisms: (
+    levelId: string | null,
+    opts?: { readonly includeHidden?: boolean; readonly includeUnparented?: boolean },
+  ) => readonly TaggedOpeningPrism[]
   readonly getRoofShell: (levelId: string | null, opts?: CompileRoofShellOptions) => LevelRoofShell
-  readonly getFootprint: (levelId: string | null) => LevelFootprintModel
+  readonly getFootprint: (
+    levelId: string | null,
+    opts?: { readonly includeHidden?: boolean; readonly includeUnparented?: boolean },
+  ) => LevelFootprintModel
   readonly createOccupancyGrid: (
     levelId: string | null,
     opts: ExtractTradeOccupancyOptions,
@@ -274,21 +280,35 @@ export function compileBuildingAnatomy(
     return val
   }
 
-  const getOpeningPrisms = (levelId: string | null): readonly TaggedOpeningPrism[] => {
-    const key = encodeLevelCacheKey(levelId)
+  const getOpeningPrisms = (
+    levelId: string | null,
+    opts?: { readonly includeHidden?: boolean; readonly includeUnparented?: boolean },
+  ): readonly TaggedOpeningPrism[] => {
+    const key = `${encodeLevelCacheKey(levelId)}|${opts?.includeHidden ? 1 : 0}|${opts?.includeUnparented ? 1 : 0}`
     let val = prismCache.get(key)
     if (!val) {
-      val = Object.freeze(extractLevelOpeningPrisms(getWalls(levelId)))
+      const wallOpts =
+        opts?.includeHidden || opts?.includeUnparented
+          ? { includeHidden: opts.includeHidden, includeUnparented: opts.includeUnparented }
+          : undefined
+      val = Object.freeze(extractLevelOpeningPrisms(getWalls(levelId, wallOpts)))
       prismCache.set(key, val)
     }
     return val
   }
 
-  const getFootprint = (levelId: string | null): LevelFootprintModel => {
-    const key = encodeLevelCacheKey(levelId)
+  const getFootprint = (
+    levelId: string | null,
+    opts?: { readonly includeHidden?: boolean; readonly includeUnparented?: boolean },
+  ): LevelFootprintModel => {
+    const key = `${encodeLevelCacheKey(levelId)}|${opts?.includeHidden ? 1 : 0}|${opts?.includeUnparented ? 1 : 0}`
     let val = footprintCache.get(key)
     if (!val) {
-      const fp = compileLevelFootprint(nodes, levelId, getWalls(levelId))
+      const wallOpts =
+        opts?.includeHidden || opts?.includeUnparented
+          ? { includeHidden: opts.includeHidden, includeUnparented: opts.includeUnparented }
+          : undefined
+      const fp = compileLevelFootprint(nodes, levelId, getWalls(levelId, wallOpts))
       Object.freeze(fp.boundedFaces)
       Object.freeze(fp.roomPolygons)
       for (const cluster of fp.clusters) {

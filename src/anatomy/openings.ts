@@ -111,8 +111,8 @@ export type ExtractCanonicalWallsOptions = {
   readonly defaultWallHeightM?: number
 }
 
-const ITEM_DOOR_RE = /\bdoor\b|garage[-_\s]?door|sliding[-_\s]?door|patio[-_\s]?door/
-const ITEM_WINDOW_RE = /\bwindow\b/
+const ITEM_DOOR_RE = /(?:^|[^a-z0-9])doors?(?:$|[^a-z0-9])|garage[-_\s]?doors?|sliding[-_\s]?doors?|patio[-_\s]?doors?/
+const ITEM_WINDOW_RE = /(?:^|[^a-z0-9])windows?(?:$|[^a-z0-9])/
 
 /**
  * Classify a Pascal scene node as `'door'`, `'window'`, or `null`.
@@ -226,7 +226,7 @@ function extractCanonicalWallOpeningsFromCandidates(
             ? 2.0828
             : 1.2192
 
-    const nominalWidthM = Math.max(0.2, Math.min(wallLenM, rawW))
+    const nominalWidthM = Math.min(wallLenM, Math.max(0.2, rawW))
     const pos = Array.isArray(o.position) ? o.position : undefined
     const itemRotY = extractNodeYawRad(o.rotation)
     const assetOffset = Array.isArray(asset?.offset) ? asset.offset : undefined
@@ -280,8 +280,8 @@ function extractCanonicalWallOpeningsFromCandidates(
         // Legacy wall-attached `item` stores base Y in position[1]
         if (rawPosY !== null && rawPosY > 0.02) {
           rawSillYM = Math.max(0, rawPosY)
-        } else if (rawPosY === 0 && rawH >= wallHeightM - 0.35) {
-          rawSillYM = 0
+        } else if (rawPosY !== null && rawPosY >= 0 && rawPosY <= 0.02 && rawH >= wallHeightM - 0.35) {
+          rawSillYM = rawPosY
         } else {
           rawSillYM = 0.9144
         }
@@ -289,8 +289,9 @@ function extractCanonicalWallOpeningsFromCandidates(
       rawSillYM = Math.max(0, Math.min(Math.max(0, wallHeightM - 0.2), rawSillYM))
     }
 
-    const headYM = Math.max(rawSillYM + 0.1, Math.min(wallHeightM, rawSillYM + rawH))
+    const headYM = Math.min(wallHeightM, Math.max(rawSillYM + 0.1, rawSillYM + rawH))
     const heightM = headYM - rawSillYM
+    if (heightM < 0.02) continue
     const framedSillYM = kind === 'door' ? 0 : Math.max(0.08, rawSillYM)
 
     const centerX = sx + ux * uCenterM

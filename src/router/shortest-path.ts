@@ -63,7 +63,7 @@ export type RouteInLegalCavitiesParams = {
 const DEFAULT_ROOF_CLEARANCE_M = 0.14
 const DEFAULT_MIN_SLOPE_IN_PER_FT = 0.25
 const UPHILL_TOL_M = 0.002
-const DIR_BUCKETS = 13
+const DIR_BUCKETS = 19
 
 const CLASH_PENALTY = 5000
 const OPENING_PENALTY = 2000
@@ -201,7 +201,10 @@ function dirToBucket(d: Vec3 | null): number {
   const ay = Math.abs(y)
   const az = Math.abs(z)
   if (ay >= 0.85) return y >= 0 ? 5 : 6
-  if (ay > 0.25) return y >= 0 ? 11 : 12
+  if (ay > 0.25) {
+    const quad = x >= 0 ? (z >= 0 ? 0 : 1) : z >= 0 ? 2 : 3
+    return (y >= 0 ? 11 : 15) + quad
+  }
   if (ax >= 0.85) return x >= 0 ? 1 : 2
   if (az >= 0.85) return z >= 0 ? 3 : 4
   if (x >= 0 && z >= 0) return 7
@@ -577,8 +580,13 @@ function evaluateSpliceBatch(
   wallMap: ReadonlyMap<string, CanonicalWall>,
   ctx: SegmentEvalContext,
   endpointExterior: boolean,
+  maxBendDegrees?: number,
 ): SpliceConnection[] {
   const results: SpliceConnection[] = []
+  const validMaxBend =
+    typeof maxBendDegrees === 'number' && Number.isFinite(maxBendDegrees)
+      ? maxBendDegrees
+      : undefined
 
   for (const v of candidates) {
     const a = role === 'enter' ? endpoint : v.pos
@@ -613,9 +621,14 @@ function evaluateSpliceBatch(
       }
       const ev = evaluatePolyline(cand.pts, ctx, endpointExterior)
       const baseScore = ev.lengthM + ev.internalBendDeg * BEND_COST_PER_DEG
-      const totalScore = baseScore + evalPenalty(ev)
+      const bendExcessPen =
+        validMaxBend !== undefined && ev.internalBendDeg > validMaxBend + 1e-3
+          ? (200 * (ev.internalBendDeg - validMaxBend)) / 90
+          : 0
+      const totalScore = baseScore + bendExcessPen + evalPenalty(ev)
+      const bendOk = validMaxBend === undefined || ev.internalBendDeg <= validMaxBend + 1e-3
 
-      if (isHardClean(ev) && baseScore < bestCleanScore) {
+      if (isHardClean(ev) && bendOk && baseScore < bestCleanScore) {
         bestClean = ev
         bestCleanScore = baseScore
       }
@@ -646,10 +659,19 @@ function buildSpliceConnections(
   allowedBandSet: ReadonlySet<CavityBand>,
   wallMap: ReadonlyMap<string, CanonicalWall>,
   ctx: SegmentEvalContext,
+  maxBendDegrees?: number,
 ): SpliceConnection[] {
   const endpointExterior = !ctx.footprint.isPointInside(endpoint[0], endpoint[2])
   const localCandidates = selectCandidateSpliceVertices(endpoint, graph, allowedBandSet, false)
-  const localResults = evaluateSpliceBatch(endpoint, role, localCandidates, wallMap, ctx, endpointExterior)
+  const localResults = evaluateSpliceBatch(
+    endpoint,
+    role,
+    localCandidates,
+    wallMap,
+    ctx,
+    endpointExterior,
+    maxBendDegrees,
+  )
 
   // If all local ports are occupied/blocked (e.g., by higher-priority trades or beams),
   // adaptively expand splice radius to find the next unobstructed cavity corridor.
@@ -665,7 +687,15 @@ function buildSpliceConnections(
 
   return [
     ...localResults,
-    ...evaluateSpliceBatch(endpoint, role, expandedCandidates, wallMap, ctx, endpointExterior),
+    ...evaluateSpliceBatch(
+      endpoint,
+      role,
+      expandedCandidates,
+      wallMap,
+      ctx,
+      endpointExterior,
+      maxBendDegrees,
+    ),
   ]
 }
 
@@ -1055,8 +1085,8 @@ function runConstrainedAStar(params: {
     }
 
     if (cur.nodeId === START_ID) {
-      // Optional legal direct same-cavity shortcut
-      if (directShortcut && isHardClean(directShortcut.eval)) {
+      // Optional legal direct same-cavity shortcut (also usable as penalized fallback in Pass 2)
+      if (directShortcut && (allowDegraded || isHardClean(directShortcut.eval))) {
         const ev = directShortcut.eval
         const bend = ev.internalBendDeg
         if (maxBendDeg === undefined || bend <= maxBendDeg + 1e-3 || allowDegraded) {
@@ -1064,10 +1094,12 @@ function runConstrainedAStar(params: {
             maxBendDeg !== undefined && bend > maxBendDeg + 1e-3
               ? (200 * (bend - maxBendDeg)) / 90
               : 0
+          const penalty = allowDegraded ? evalPenalty(ev) : 0
           const gNext =
             ev.lengthM * wallFactorFor(directShortcut.isWall) +
             bend * BEND_COST_PER_DEG +
-            bendExcessPen
+            bendExcessPen +
+            penalty
           const bucket = dirToBucket(ev.lastDir)
           const nextKey = GOAL_ID * DIR_BUCKETS + bucket
           const entrySeq = nextSeq++
@@ -1149,10 +1181,11 @@ function runConstrainedAStar(params: {
         const joinTurn = turnAngleDeg(cur.dir, ev.firstDir)
         const nextBend = cur.bendDeg + joinTurn + ev.internalBendDeg
         if (allowDegraded || maxBendDeg === undefined || nextBend <= maxBendDeg + 1e-3) {
-          const bendExcessPen =
+          const incBendExcess =
             maxBendDeg !== undefined && nextBend > maxBendDeg + 1e-3
-              ? (200 * (nextBend - maxBendDeg)) / 90
+              ? Math.max(0, nextBend - Math.max(maxBendDeg, cur.bendDeg))
               : 0
+          const bendExcessPen = incBendExcess > 0 ? (200 * incBendExcess) / 90 : 0
           const penalty = allowDegraded ? evalPenalty(ev) : 0
           const gNext =
             cur.g +
@@ -1209,10 +1242,11 @@ function runConstrainedAStar(params: {
       const nextBend = cur.bendDeg + turn
       if (!allowDegraded && maxBendDeg !== undefined && nextBend > maxBendDeg + 1e-3) continue
 
-      const bendExcessPen =
+      const incBendExcess =
         maxBendDeg !== undefined && nextBend > maxBendDeg + 1e-3
-          ? (200 * (nextBend - maxBendDeg)) / 90
+          ? Math.max(0, nextBend - Math.max(maxBendDeg, cur.bendDeg))
           : 0
+      const bendExcessPen = incBendExcess > 0 ? (200 * incBendExcess) / 90 : 0
       const baseW = Number.isFinite(edge.baseCostWeight) && edge.baseCostWeight > 0 ? edge.baseCostWeight : 1
       const stepLen = Number.isFinite(edge.lengthM) && edge.lengthM >= 0 ? edge.lengthM : dist3(uVertex.pos, vVertex.pos)
       const gNext =
@@ -1468,14 +1502,19 @@ function shapeEuclideanCavity(
   waypoints: readonly Vec3[],
   vertexBands: readonly (CavityBand | null)[],
   ctx: SegmentEvalContext,
+  maxBendDegrees?: number,
+  startExterior = false,
+  endExterior = false,
 ): Vec3[] {
-  if (waypoints.length <= 2) return compactPolyline(waypoints)
+  const compactedBase = compactPolyline(waypoints)
+  if (waypoints.length <= 2) return compactedBase
 
-  const canShortcut = (a: Vec3, b: Vec3): boolean => {
+  const canShortcut = (a: Vec3, b: Vec3, touchesExteriorEnd: boolean): boolean => {
     if (ctx.occupancy.segmentClashes(a, b, ctx.clashParams).length > 0) return false
     if (segmentHitsAnyOpening(a, b, ctx.openingPrisms)) return false
     if (!ctx.roofShell.isPathClearOfRoof([a, b], ctx.halfY, ctx.roofClearanceM)) return false
-    if (!ctx.footprint.isSegmentInside(a, b)) return false
+    const fpOpts = touchesExteriorEnd ? { skipExteriorEndpointMarginM: 0.35 } : undefined
+    if (!ctx.footprint.isSegmentInside(a, b, fpOpts)) return false
     if (ctx.minHorizY !== undefined && distXZ(a, b) > 0.01) {
       if (a[1] < ctx.minHorizY - 1e-4 || b[1] < ctx.minHorizY - 1e-4) return false
     }
@@ -1506,7 +1545,9 @@ function shapeEuclideanCavity(
           }
         }
         if (!spanValid) continue
-        if (canShortcut(waypoints[i]!, waypoints[j]!)) {
+        const touchesExteriorEnd =
+          (i === 0 && startExterior) || (j === waypoints.length - 1 && endExterior)
+        if (canShortcut(waypoints[i]!, waypoints[j]!, touchesExteriorEnd)) {
           bestJ = j
           break
         }
@@ -1516,7 +1557,16 @@ function shapeEuclideanCavity(
     i = bestJ
   }
 
-  return compactPolyline(result)
+  const compacted = compactPolyline(result)
+  if (
+    typeof maxBendDegrees === 'number' &&
+    Number.isFinite(maxBendDegrees) &&
+    countPathBendDegrees(compacted) > maxBendDegrees + 1e-2 &&
+    countPathBendDegrees(compactedBase) <= maxBendDegrees + 1e-2
+  ) {
+    return compactedBase
+  }
+  return compacted
 }
 
 function buildGravitySlopedCandidate(
@@ -1864,7 +1914,7 @@ export function routeInLegalCavities(params: RouteInLegalCavitiesParams): Cavity
       }
     }
   }
-  const minWeightScale = Math.max(0.1, minBaseWeight * (request.preferWallFollowing ? 0.85 : 1.0))
+  const minWeightScale = Math.max(1e-6, minBaseWeight * (request.preferWallFollowing ? 0.85 : 1.0))
 
   // Evaluate optional legal direct same-cavity shortcut
   const sharedDirect = resolveSharedDirectBand(from, to, graph, walls, allowedBandSet, request.mode)
@@ -1883,8 +1933,24 @@ export function routeInLegalCavities(params: RouteInLegalCavitiesParams): Cavity
       : null
 
   // Build dynamic zero-mutation endpoint splice connectors
-  const startSplices = buildSpliceConnections(from, 'enter', graph, allowedBandSet, wallMap, ctx)
-  const goalSplices = buildSpliceConnections(to, 'exit', graph, allowedBandSet, wallMap, ctx)
+  const startSplices = buildSpliceConnections(
+    from,
+    'enter',
+    graph,
+    allowedBandSet,
+    wallMap,
+    ctx,
+    request.maxBendDegrees,
+  )
+  const goalSplices = buildSpliceConnections(
+    to,
+    'exit',
+    graph,
+    allowedBandSet,
+    wallMap,
+    ctx,
+    request.maxBendDegrees,
+  )
   const goalSplicesByVertex = new Map<number, SpliceConnection>()
   for (const gs of goalSplices) goalSplicesByVertex.set(gs.vertexId, gs)
 
@@ -1945,8 +2011,9 @@ export function routeInLegalCavities(params: RouteInLegalCavitiesParams): Cavity
   }
 
   // Physics-mode post-shaping
-  const hasExteriorEndpoint =
-    !footprint.isPointInside(from[0], from[2]) || !footprint.isPointInside(to[0], to[2])
+  const startExterior = !footprint.isPointInside(from[0], from[2])
+  const endExterior = !footprint.isPointInside(to[0], to[2])
+  const hasExteriorEndpoint = startExterior || endExterior
   let shapedPath: readonly Vec3[] = compactPolyline(rawPath)
   let slopeInPerFt: number | undefined
 
@@ -1963,7 +2030,14 @@ export function routeInLegalCavities(params: RouteInLegalCavitiesParams): Cavity
     }
     shapedPath = compactPolyline(shapedPath)
   } else if (request.mode === 'euclidean-cavity') {
-    shapedPath = shapeEuclideanCavity(rawPath, vertexBands, ctx)
+    shapedPath = shapeEuclideanCavity(
+      rawPath,
+      vertexBands,
+      ctx,
+      request.maxBendDegrees,
+      startExterior,
+      endExterior,
+    )
   } else if (request.mode === 'gravity-slope') {
     const sloped = shapeGravitySlope(shapedPath, minSlopeInPerFt, ctx, hasExteriorEndpoint)
     shapedPath = sloped.path

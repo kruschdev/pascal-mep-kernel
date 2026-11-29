@@ -8,7 +8,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { BunPlugin } from 'bun'
 
-const root = fileURLToPath(new URL('..', import.meta.url))
+const root = fs.realpathSync(fileURLToPath(new URL('..', import.meta.url)))
 // Reject ALL non-relative imports (bare npm packages, scoped `@pascal-app/*`, `node:*`, `bun:*`, `/abs/path`, etc.)
 const nonRelativePattern = /^(?!\.\.?(\/|$))/
 
@@ -42,7 +42,7 @@ for (const entry of entries) {
         hits.push({
           entry,
           specifier: args.path,
-          importer: args.importer.replace(root, ''),
+          importer: path.relative(root, args.importer),
         })
         return { path: args.path, external: true }
       })

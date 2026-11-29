@@ -69,8 +69,27 @@ const HVAC_EQUIPMENT_CLEARANCE_M = 0.15
 const ELECTRICAL_CONDUIT_CLEARANCE_M = 0.03
 const ELECTRICAL_SPACE_CLEARANCE_M = 0.02
 
+const DECIMAL_TO_NOMINAL_KEY: Readonly<Record<number, string>> = {
+  0.5: '1/2',
+  0.75: '3/4',
+  1.25: '1-1/4',
+  1.5: '1-1/2',
+  2.5: '2-1/2',
+}
+
+function canonicalizeNumericNominalKey(value: number): string {
+  const exact = DECIMAL_TO_NOMINAL_KEY[value]
+  if (exact) return exact
+  if (Math.abs(value - Math.round(value)) < 1e-6) {
+    return String(Math.round(value))
+  }
+  return String(value)
+}
+
 function normalizeNominalInchKey(raw: unknown): string | null {
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return String(raw)
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return canonicalizeNumericNominalKey(raw)
+  }
   if (typeof raw !== 'string') return null
   const stripped = raw.trim().replace(/["'″]+/g, '').trim()
   if (stripped.length === 0) return null
@@ -78,7 +97,14 @@ function normalizeNominalInchKey(raw: unknown): string | null {
   const mixedSpaced = /^(\d+)\s+(\d+\/\d+)$/.exec(stripped)
   if (mixedSpaced) return `${mixedSpaced[1]}-${mixedSpaced[2]}`
   const compact = stripped.replace(/\s+/g, '')
-  return compact.length > 0 ? compact : null
+  if (compact.length === 0) return null
+  if (/^\d+(?:\.\d+)?$/.test(compact)) {
+    const parsed = Number(compact)
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return canonicalizeNumericNominalKey(parsed)
+    }
+  }
+  return compact
 }
 
 /**
@@ -331,6 +357,46 @@ function createSweptSegmentPrism(
   })
 }
 
+const MAX_SLOPED_SEGMENT_DY_M = 0.15
+const MAX_SLOPED_SUBDIVISIONS = 16
+
+/**
+ * Build one or more exact swept Y-oriented prisms for a 3D MEP segment `a -> b`.
+ * Horizontal and pure-vertical segments emit a single exact prism; steeply sloped 3D
+ * segments (`|dy| > 0.15 m` over `horizLen > 0.2 m`) are subdivided along `a -> b` so
+ * Y-axis-aligned prisms do not create tall phantom vertical walls at the endpoints.
+ */
+function createSweptSegmentPrisms(
+  a: Vec3,
+  b: Vec3,
+  halfXZ: number,
+  halfY: number,
+): OrientedPrismY[] {
+  const horizLen = Math.hypot(b[0] - a[0], b[2] - a[2])
+  const dy = Math.abs(b[1] - a[1])
+  if (dy <= MAX_SLOPED_SEGMENT_DY_M || horizLen <= 0.2) {
+    return [createSweptSegmentPrism(a, b, halfXZ, halfY)]
+  }
+  const steps = Math.min(MAX_SLOPED_SUBDIVISIONS, Math.ceil(dy / MAX_SLOPED_SEGMENT_DY_M))
+  const prisms: OrientedPrismY[] = []
+  for (let s = 0; s < steps; s++) {
+    const t0 = s / steps
+    const t1 = (s + 1) / steps
+    const p0: Vec3 = [
+      a[0] + (b[0] - a[0]) * t0,
+      a[1] + (b[1] - a[1]) * t0,
+      a[2] + (b[2] - a[2]) * t0,
+    ]
+    const p1: Vec3 = [
+      a[0] + (b[0] - a[0]) * t1,
+      a[1] + (b[1] - a[1]) * t1,
+      a[2] + (b[2] - a[2]) * t1,
+    ]
+    prisms.push(createSweptSegmentPrism(p0, p1, halfXZ, halfY))
+  }
+  return prisms
+}
+
 function clampNonNegative(v: unknown, fallback = 0): number {
   return typeof v === 'number' && Number.isFinite(v) ? Math.max(0, v) : fallback
 }
@@ -389,27 +455,29 @@ export function extractBeamPrism(node: SceneNodeLike, levelH = 2.7): OrientedPri
 
   let yMin: number
   let yMax: number
+  const sy =
+    start3D && typeof node.start[1] === 'number' && Number.isFinite(node.start[1])
+      ? node.start[1]
+      : null
+  const ey =
+    end3D && typeof node.end[1] === 'number' && Number.isFinite(node.end[1])
+      ? node.end[1]
+      : null
   if (typeof node.elevationY === 'number' && Number.isFinite(node.elevationY)) {
     yMin = node.elevationY - depthM / 2
     yMax = node.elevationY + depthM / 2
   } else if (typeof node.elevation === 'number' && Number.isFinite(node.elevation)) {
     yMin = node.elevation - depthM / 2
     yMax = node.elevation + depthM / 2
-  } else if (start3D && end3D) {
-    const sy = Number(node.start[1])
-    const ey = Number(node.end[1])
-    if (Number.isFinite(sy) && Number.isFinite(ey)) {
-      yMin = Math.min(sy, ey) - depthM / 2
-      yMax = Math.max(sy, ey) + depthM / 2
-    } else {
-      const y = safeLevelH - depthM / 2
-      yMin = y - depthM / 2
-      yMax = y + depthM / 2
-    }
-  } else if (start3D && Number.isFinite(Number(node.start[1]))) {
-    const sy = Number(node.start[1])
+  } else if (sy !== null && ey !== null) {
+    yMin = Math.min(sy, ey) - depthM / 2
+    yMax = Math.max(sy, ey) + depthM / 2
+  } else if (sy !== null) {
     yMin = sy - depthM / 2
     yMax = sy + depthM / 2
+  } else if (ey !== null) {
+    yMin = ey - depthM / 2
+    yMax = ey + depthM / 2
   } else {
     const y = safeLevelH - depthM / 2
     yMin = y - depthM / 2
@@ -949,7 +1017,7 @@ export function extractEquipmentPrisms(
   if (t === 'pipe-fitting' || t === 'pipe-trap') {
     if (!isVec3(node.position)) return []
     const [x, y, z] = node.position
-    const diamIn = parseNominalInches(node.diameter) ?? 2
+    const diamIn = parseNominalInches(node.nominalSize ?? node.diameter) ?? 2
     const halfM = Math.max(0.05, (diamIn * INCHES_TO_METERS) / 2 + 0.03)
     const prism = createOrientedPrismY({
       centerX: x,
@@ -1036,19 +1104,22 @@ function pushPathObstacles(
     const p0 = path[i]
     const p1 = path[i + 1]
     if (!isVec3(p0) || !isVec3(p1)) continue
-    const prism = createSweptSegmentPrism(p0, p1, halfXZ, halfY)
-    out.push({
-      id: `${node.id}:seg${i}`,
-      nodeId: node.id,
-      nodeType: node.type,
-      trade,
-      priorityRank,
-      kind,
-      label,
-      aabb: prism.aabb,
-      prism,
-      requiredClearanceM,
-    })
+    const prisms = createSweptSegmentPrisms(p0, p1, halfXZ, halfY)
+    for (let pi = 0; pi < prisms.length; pi++) {
+      const prism = prisms[pi]!
+      out.push({
+        id: prisms.length === 1 ? `${node.id}:seg${i}` : `${node.id}:seg${i}_${pi}`,
+        nodeId: node.id,
+        nodeType: node.type,
+        trade,
+        priorityRank,
+        kind,
+        label,
+        aabb: prism.aabb,
+        prism,
+        requiredClearanceM,
+      })
+    }
   }
 }
 
@@ -1209,7 +1280,7 @@ export function extractTradeOccupancyObstacles(
     }
 
     if (includeElectricalConduits && t === 'electrical:conduit-run') {
-      const sizeLabel = String(node.tradeSize ?? '3/4"')
+      const sizeLabel = String(node.tradeSize ?? node.nominalSize ?? node.diameter ?? '3/4"')
       const label = `Electrical ${sizeLabel} conduit (${node.name ?? node.id})`
       pushPathObstacles(
         obstacles,
@@ -1311,24 +1382,28 @@ export class TradeOccupancyGrid {
       const a = params.path[i]
       const b = params.path[i + 1]
       if (!isVec3(a) || !isVec3(b)) continue
-      const prism = createSweptSegmentPrism(a, b, halfXZ, halfY)
-      let segId = `${reservationId}:seg${i}`
-      while (this._activeIds.has(segId)) {
-        segId = `${reservationId}:seg${i}#${this._seq++}`
+      const prisms = createSweptSegmentPrisms(a, b, halfXZ, halfY)
+      for (let pi = 0; pi < prisms.length; pi++) {
+        const prism = prisms[pi]!
+        let segId =
+          prisms.length === 1 ? `${reservationId}:seg${i}` : `${reservationId}:seg${i}_${pi}`
+        while (this._activeIds.has(segId)) {
+          segId = `${reservationId}:seg${i}#${this._seq++}`
+        }
+        ids.add(segId)
+        this._activeIds.add(segId)
+        this._obstacles.push({
+          id: segId,
+          nodeId: params.runId,
+          trade: params.trade,
+          priorityRank,
+          kind: 'reserved-run',
+          label,
+          aabb: prism.aabb,
+          prism,
+          requiredClearanceM: clearanceM,
+        })
       }
-      ids.add(segId)
-      this._activeIds.add(segId)
-      this._obstacles.push({
-        id: segId,
-        nodeId: params.runId,
-        trade: params.trade,
-        priorityRank,
-        kind: 'reserved-run',
-        label,
-        aabb: prism.aabb,
-        prism,
-        requiredClearanceM: clearanceM,
-      })
     }
 
     this._reservations.set(reservationId, ids)
@@ -1398,15 +1473,38 @@ export class TradeOccupancyGrid {
     const useObstacleClearance = params.useObstacleClearance ?? true
     const ignore = params.ignoreNodeIds
 
+    const segMinX = a[0] < b[0] ? a[0] : b[0]
+    const segMaxX = a[0] > b[0] ? a[0] : b[0]
+    const segMinY = a[1] < b[1] ? a[1] : b[1]
+    const segMaxY = a[1] > b[1] ? a[1] : b[1]
+    const segMinZ = a[2] < b[2] ? a[2] : b[2]
+    const segMaxZ = a[2] > b[2] ? a[2] : b[2]
+
     const hits: OccupancyObstacle[] = []
     for (const obs of this._obstacles) {
       if (ignore && (ignore.has(obs.nodeId) || ignore.has(obs.id))) continue
       const obsClear = useObstacleClearance ? clampNonNegative(obs.requiredClearanceM, 0) : 0
       const clear = Math.max(obsClear, extraClear)
-      const pad: Vec3 = [halfXZ + clear, halfY + clear, halfXZ + clear]
+      const padXZ = halfXZ + clear
+      const padY = halfY + clear
+      // Fast O(1) AABB broadphase reject (inflated by sqrt(2) in XZ for rotated OBB worst-case)
+      const broadXZ = obs.prism ? padXZ * 1.414214 + 1e-5 : padXZ + 1e-5
+      const broadY = padY + 1e-5
+      const ob = obs.aabb
+      if (
+        segMaxX < ob.minX - broadXZ ||
+        segMinX > ob.maxX + broadXZ ||
+        segMaxY < ob.minY - broadY ||
+        segMinY > ob.maxY + broadY ||
+        segMaxZ < ob.minZ - broadXZ ||
+        segMinZ > ob.maxZ + broadXZ
+      ) {
+        continue
+      }
+      const pad: Vec3 = [padXZ, padY, padXZ]
       const hit = obs.prism
         ? segmentIntersectsOrientedPrismY(a, b, obs.prism, pad)
-        : segmentIntersectsAabb3(a, b, obs.aabb, pad)
+        : segmentIntersectsAabb3(a, b, ob, pad)
       if (hit) hits.push(obs)
     }
     return hits

@@ -275,5 +275,5 @@ export type RuleEvaluationSummary = {
 
 export type RuleTableValidationResult = {
   readonly valid: boolean
-  readonly errors: string[]
+  readonly errors: readonly string[]
 }

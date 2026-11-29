@@ -167,7 +167,7 @@ export function pointInPolygon2D(
     if (edgeTol > 0 && distancePointToSegment2D(px, pz, xj, zj, xi, zi) <= edgeTol) {
       return true
     }
-    const intersect = zi > pz !== zj > pz && px < ((xj - xi) * (pz - zi)) / (zj - zi + 1e-18) + xi
+    const intersect = zi > pz !== zj > pz && px < ((xj - xi) * (pz - zi)) / (zj - zi) + xi
     if (intersect) inside = !inside
   }
   return inside
@@ -404,7 +404,7 @@ export function extractBoundedWallFaces(
 
   const nodes2D: Array<{ x: number; z: number }> = []
   const outgoing: number[][] = []
-  const VERTEX_MERGE_EPS = 0.2
+  const VERTEX_MERGE_EPS = JUNCTION_SNAP
   const findOrAddVertex = (x: number, z: number): number => {
     for (let idx = 0; idx < nodes2D.length; idx++) {
       const v = nodes2D[idx]!
@@ -896,6 +896,13 @@ function clusterLevelFootprintsFromNodes(
         : resolveLevelHeightM(nodes, levelId)
     const globalAvgH =
       wallBoxes.length > 0 ? wallBoxes.reduce((s, w) => s + w.height, 0) / wallBoxes.length : fallbackH
+    let fallbackMinElev = Number.POSITIVE_INFINITY
+    for (const wb of wallBoxes) {
+      if (wb.elev < fallbackMinElev) fallbackMinElev = wb.elev
+    }
+    for (const sb of slabBoxes) {
+      if (sb.elev < fallbackMinElev) fallbackMinElev = sb.elev
+    }
     return [
       {
         minX: b.minX,
@@ -908,7 +915,7 @@ function clusterLevelFootprintsFromNodes(
         centerX: (b.minX + b.maxX) / 2,
         centerZ: (b.minZ + b.maxZ) / 2,
         avgWallHeightM: globalAvgH,
-        baseElevationM: 0,
+        baseElevationM: Number.isFinite(fallbackMinElev) ? fallbackMinElev : 0,
         slabIds: slabBoxes.map((s) => s.id),
         wallIds: wallBoxes.map((w) => w.id),
       },
@@ -1010,7 +1017,16 @@ export function isOutdoorOrUnwalledSlab(
   if (OUTDOOR_SLAB_RE.test(normalizeTextNfd(rawLabel))) return true
 
   if (!Array.isArray(slab.polygon) || slab.polygon.length < 3) return true
-  const poly = slab.polygon
+  const poly: Vec2[] = []
+  for (const pt of slab.polygon) {
+    if (!Array.isArray(pt) || pt.length < 2) continue
+    const x = Number(pt[0])
+    const z = Number(pt[1])
+    if (Number.isFinite(x) && Number.isFinite(z)) {
+      poly.push([x, z])
+    }
+  }
+  if (poly.length < 3) return true
   const b = polygonBounds2D(poly)
   if (!b) return true
 
@@ -1139,12 +1155,34 @@ export function compileLevelFootprint(
     levelBounds2D,
   )
 
-  const defaultExteriorPolys: readonly (readonly Vec2[])[] = roomPolygons
+  const defaultExteriorEntries = roomPolygons
     .filter((r) => OUTDOOR_ZONE_RE.test(r.normalizedText))
-    .map((r) => r.polygon)
-  const defaultInteriorPolys: readonly (readonly Vec2[])[] = roomPolygons
+    .map((r) => ({ polygon: r.polygon, bounds: r.bounds }))
+  const defaultInteriorEntries = roomPolygons
     .filter((r) => !OUTDOOR_ZONE_RE.test(r.normalizedText))
-    .map((r) => r.polygon)
+    .map((r) => ({ polygon: r.polygon, bounds: r.bounds }))
+
+  const pointInRoomList = (
+    px: number,
+    pz: number,
+    overridePolys: readonly (readonly Vec2[])[] | undefined,
+    defaultEntries: ReadonlyArray<{ readonly polygon: readonly Vec2[]; readonly bounds: XzBounds2D }>,
+  ): boolean => {
+    if (overridePolys !== undefined) {
+      for (let i = 0; i < overridePolys.length; i++) {
+        const poly = overridePolys[i]!
+        if (poly.length >= 3 && pointInPolygon2D(px, pz, poly)) return true
+      }
+      return false
+    }
+    for (let i = 0; i < defaultEntries.length; i++) {
+      const e = defaultEntries[i]!
+      const eb = e.bounds
+      if (px < eb.minX || px > eb.maxX || pz < eb.minZ || pz > eb.maxZ) continue
+      if (e.polygon.length >= 3 && pointInPolygon2D(px, pz, e.polygon)) return true
+    }
+    return false
+  }
 
   const boundedFaceAabbs = boundedFaces.map((f) => polygonBounds2D(f))
   const pointInAnyBoundedFace = (px: number, pz: number): boolean => {
@@ -1180,19 +1218,15 @@ export function compileLevelFootprint(
   ): boolean => {
     if (!Number.isFinite(px) || !Number.isFinite(pz)) return false
     const precedence = opts?.precedence ?? 'wall-first'
-    const outdoorPolys = opts?.outdoorPolygons ?? defaultExteriorPolys
-    const interiorPolys = opts?.interiorPolygons ?? defaultInteriorPolys
+    const outdoorOverride = opts?.outdoorPolygons
+    const interiorOverride = opts?.interiorPolygons
+    const outdoorCount = outdoorOverride ? outdoorOverride.length : defaultExteriorEntries.length
+    const interiorCount = interiorOverride ? interiorOverride.length : defaultInteriorEntries.length
 
     if (precedence === 'room-first') {
       const wallTol = opts?.wallToleranceM ?? 0.45
-      const inInteriorRoom = interiorPolys.some(
-        (poly) => poly.length >= 3 && pointInPolygon2D(px, pz, poly),
-      )
-      if (inInteriorRoom) return true
-      const inExteriorRoom = outdoorPolys.some(
-        (poly) => poly.length >= 3 && pointInPolygon2D(px, pz, poly),
-      )
-      if (inExteriorRoom) return false
+      if (pointInRoomList(px, pz, interiorOverride, defaultInteriorEntries)) return true
+      if (pointInRoomList(px, pz, outdoorOverride, defaultExteriorEntries)) return false
 
       if (effectiveWalls.length >= 3) {
         if (wallTol > 0) {
@@ -1208,17 +1242,17 @@ export function compileLevelFootprint(
         return isPointEnclosedByWalls(px, pz, effectiveWalls)
       }
 
-      return interiorPolys.length === 0 && outdoorPolys.length === 0
+      return interiorCount === 0 && outdoorCount === 0
     }
 
     // 'wall-first' precedence (Electrical default)
     const wallTol = opts?.wallToleranceM ?? 0.025
     if (effectiveWalls.length === 0) {
-      if (outdoorPolys.some((poly) => poly.length >= 3 && pointInPolygon2D(px, pz, poly))) {
+      if (pointInRoomList(px, pz, outdoorOverride, defaultExteriorEntries)) {
         return false
       }
-      if (interiorPolys.length > 0) {
-        return interiorPolys.some((poly) => poly.length >= 3 && pointInPolygon2D(px, pz, poly))
+      if (interiorCount > 0) {
+        return pointInRoomList(px, pz, interiorOverride, defaultInteriorEntries)
       }
       return true
     }
@@ -1227,10 +1261,10 @@ export function compileLevelFootprint(
     if (proj && proj.distM <= proj.wall.thicknessM / 2 + wallTol) {
       return true
     }
-    if (outdoorPolys.some((poly) => poly.length >= 3 && pointInPolygon2D(px, pz, poly))) {
+    if (pointInRoomList(px, pz, outdoorOverride, defaultExteriorEntries)) {
       return false
     }
-    if (interiorPolys.some((poly) => poly.length >= 3 && pointInPolygon2D(px, pz, poly))) {
+    if (pointInRoomList(px, pz, interiorOverride, defaultInteriorEntries)) {
       return true
     }
     if (boundedFacesComplete) {
@@ -1267,17 +1301,24 @@ export function compileLevelFootprint(
     const skipMargin = typeof rawSkip === 'number' && Number.isFinite(rawSkip) ? rawSkip : 0
 
     if (skipMargin > 0) {
-      if (segLenXZ < 0.25) return true
       const aInside = isPointInside(a[0], a[2], opts)
       const bInside = isPointInside(b[0], b[2], opts)
+      if (segLenXZ < 0.25) {
+        return aInside || bInside || isPointInside((a[0] + b[0]) * 0.5, (a[2] + b[2]) * 0.5, opts)
+      }
       const rawStep = opts?.stepM
       const stepM = typeof rawStep === 'number' && Number.isFinite(rawStep) ? rawStep : 0.5
-      const steps = Math.max(2, Math.ceil(segLenXZ / Math.max(0.1, stepM)))
+      const steps = Math.max(2, Math.min(1024, Math.ceil(segLenXZ / Math.max(0.1, stepM))))
+      let tested = 0
       for (let i = 1; i < steps; i++) {
         const t = i / steps
         if (!aInside && t * segLenXZ <= skipMargin) continue
         if (!bInside && (1 - t) * segLenXZ <= skipMargin) continue
+        tested += 1
         if (!isPointInside(a[0] + dx * t, a[2] + dz * t, opts)) return false
+      }
+      if (tested === 0 && !aInside && !bInside) {
+        return isPointInside((a[0] + b[0]) * 0.5, (a[2] + b[2]) * 0.5, opts)
       }
       return true
     }
@@ -1287,7 +1328,7 @@ export function compileLevelFootprint(
     }
     const rawStep = opts?.stepM
     const stepM = typeof rawStep === 'number' && Number.isFinite(rawStep) ? rawStep : 0.35
-    const steps = Math.max(2, Math.min(64, Math.ceil(segLenXZ / Math.max(0.1, stepM))))
+    const steps = Math.max(2, Math.min(1024, Math.ceil(segLenXZ / Math.max(0.1, stepM))))
     for (let s = 0; s <= steps; s++) {
       const f = s / steps
       if (!isPointInside(a[0] + dx * f, a[2] + dz * f, opts)) return false

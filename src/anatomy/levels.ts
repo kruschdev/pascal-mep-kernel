@@ -155,9 +155,15 @@ export function levelSortOrder(level: SceneNodeLike | undefined): number {
   return 0
 }
 
+function quantizeVerticalKey(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.round(value * 1e6) : 0
+}
+
 /**
  * Strict vertical comparator between two level nodes (`< 0` means `a` is below `b`).
- * Ranks `level` ordinal first, breaking ties with `elevation`, then `baseElevation`, then `index`.
+ * Uses a canonical quantized 4-tuple `[levelSortOrder, elevation, baseElevation, index]`
+ * so ordering is strictly transitive (a valid strict weak ordering for `Array.prototype.sort`)
+ * while always ranking explicit `level` ordinal before `elevation` / `baseElevation` / `index` (`INV-MEP-04`).
  */
 export function compareLevelsVertically(
   a: SceneNodeLike | undefined,
@@ -167,31 +173,19 @@ export function compareLevelsVertically(
   if (!a) return -1
   if (!b) return 1
 
-  const aLvl = typeof a.level === 'number' && Number.isFinite(a.level) ? a.level : null
-  const bLvl = typeof b.level === 'number' && Number.isFinite(b.level) ? b.level : null
-  if (aLvl !== null && bLvl !== null && Math.abs(aLvl - bLvl) > 1e-6) {
-    return aLvl - bLvl
-  }
+  const pDiff = quantizeVerticalKey(levelSortOrder(a)) - quantizeVerticalKey(levelSortOrder(b))
+  if (pDiff !== 0) return pDiff / 1e6
 
-  const aElev = typeof a.elevation === 'number' && Number.isFinite(a.elevation) ? a.elevation : null
-  const bElev = typeof b.elevation === 'number' && Number.isFinite(b.elevation) ? b.elevation : null
-  if (aElev !== null && bElev !== null && Math.abs(aElev - bElev) > 1e-6) {
-    return aElev - bElev
-  }
+  const eDiff = quantizeVerticalKey(a.elevation) - quantizeVerticalKey(b.elevation)
+  if (eDiff !== 0) return eDiff / 1e6
 
-  const aBase = typeof a.baseElevation === 'number' && Number.isFinite(a.baseElevation) ? a.baseElevation : null
-  const bBase = typeof b.baseElevation === 'number' && Number.isFinite(b.baseElevation) ? b.baseElevation : null
-  if (aBase !== null && bBase !== null && Math.abs(aBase - bBase) > 1e-6) {
-    return aBase - bBase
-  }
+  const bDiff = quantizeVerticalKey(a.baseElevation) - quantizeVerticalKey(b.baseElevation)
+  if (bDiff !== 0) return bDiff / 1e6
 
-  const aIdx = typeof a.index === 'number' && Number.isFinite(a.index) ? a.index : null
-  const bIdx = typeof b.index === 'number' && Number.isFinite(b.index) ? b.index : null
-  if (aIdx !== null && bIdx !== null && Math.abs(aIdx - bIdx) > 1e-6) {
-    return aIdx - bIdx
-  }
+  const iDiff = quantizeVerticalKey(a.index) - quantizeVerticalKey(b.index)
+  if (iDiff !== 0) return iDiff / 1e6
 
-  return levelSortOrder(a) - levelSortOrder(b)
+  return 0
 }
 
 /**
@@ -215,10 +209,23 @@ function sameBuildingId(
   return true
 }
 
+const levelHierarchyCache = new WeakMap<
+  Readonly<Record<string, SceneNodeLike>>,
+  { visible?: LevelHierarchyIndex; all?: LevelHierarchyIndex }
+>()
+
 function buildLevelHierarchyIndex(
   nodes: Readonly<Record<string, SceneNodeLike>>,
   includeHiddenWalls: boolean,
 ): LevelHierarchyIndex {
+  let entry = levelHierarchyCache.get(nodes)
+  if (!entry) {
+    entry = {}
+    levelHierarchyCache.set(nodes, entry)
+  }
+  const cached = includeHiddenWalls ? entry.all : entry.visible
+  if (cached) return cached
+
   const levels: SceneNodeLike[] = []
   const buildingByChildLevel = new Map<string, string>()
   const walledLevelIds = new Set<string>()
@@ -266,7 +273,13 @@ function buildLevelHierarchyIndex(
     buildingByLevelId.set(lvl.id, bId)
   }
 
-  return { levels, buildingByLevelId, walledLevelIds, maxWallHeightByLevel }
+  const idx: LevelHierarchyIndex = { levels, buildingByLevelId, walledLevelIds, maxWallHeightByLevel }
+  if (includeHiddenWalls) {
+    entry.all = idx
+  } else {
+    entry.visible = idx
+  }
+  return idx
 }
 
 /** True when a level represents a below-grade basement story (`level < 0` or elevation `< -0.5 m`). */
@@ -321,7 +334,8 @@ export function resolveWallHeightM(
 /**
  * Single authoritative level height resolver across all 4 trades.
  * Prefers max explicit wall height in `(1.5, 12]` on the level, then `level.height` in `(1.5, 12]`,
- * then `defaultHeightM` (`2.7 m`), optionally clamped at `minClampM`.
+ * then hidden wall height in `(1.5, 12]` (preserving Framing X-Ray height when drywall is hidden
+ * and `level.height` is omitted), then `defaultHeightM` (`2.7 m`), optionally clamped at `minClampM`.
  */
 export function resolveLevelHeightM(
   nodes: Readonly<Record<string, SceneNodeLike>>,
@@ -333,28 +347,48 @@ export function resolveLevelHeightM(
   const includeUnparentedWalls = options.includeUnparentedWalls ?? false
 
   let maxWallH = 0
+  let maxHiddenWallH = 0
   for (const n of Object.values(nodes)) {
     if (n.type !== 'wall') continue
-    if (!includeHiddenWalls && n.visible === false) continue
     if (levelId && !belongsToLevel(nodes, n, levelId, { includeUnparented: includeUnparentedWalls })) {
       continue
     }
     const h = n.height
-    if (typeof h === 'number' && Number.isFinite(h) && h > 1.5 && h <= 12 && h > maxWallH) {
+    if (typeof h !== 'number' || !Number.isFinite(h) || h <= 1.5 || h > 12) continue
+    if (n.visible === false) {
+      if (includeHiddenWalls) {
+        if (h > maxWallH) maxWallH = h
+      } else if (h > maxHiddenWallH) {
+        maxHiddenWallH = h
+      }
+    } else if (h > maxWallH) {
       maxWallH = h
     }
   }
 
   let resolved = maxWallH
   if (resolved <= 0) {
-    const levelNode = levelId
-      ? nodes[levelId]
-      : Object.values(nodes).find(
-          (n) => n.type === 'level' && typeof n.height === 'number' && n.height > 1.5 && n.height <= 12,
-        )
-    const lh = levelNode?.height
-    if (typeof lh === 'number' && Number.isFinite(lh) && lh > 1.5 && lh <= 12) {
+    let lh: number | undefined
+    if (levelId) {
+      const raw = nodes[levelId]?.height
+      if (typeof raw === 'number' && Number.isFinite(raw) && raw > 1.5 && raw <= 12) {
+        lh = raw
+      }
+    } else {
+      let maxLevelH = 0
+      for (const n of Object.values(nodes)) {
+        if (n.type !== 'level') continue
+        const h = n.height
+        if (typeof h === 'number' && Number.isFinite(h) && h > 1.5 && h <= 12 && h > maxLevelH) {
+          maxLevelH = h
+        }
+      }
+      if (maxLevelH > 0) lh = maxLevelH
+    }
+    if (lh !== undefined) {
       resolved = lh
+    } else if (maxHiddenWallH > 0) {
+      resolved = maxHiddenWallH
     } else {
       resolved = defaultHeightM
     }

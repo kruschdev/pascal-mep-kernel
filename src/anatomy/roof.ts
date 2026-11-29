@@ -231,6 +231,7 @@ function sameBuildingId(bA: string | null, bB: string | null): boolean {
 
 function buildRoofAdoptionContext(
   nodes: Readonly<Record<string, SceneNodeLike>>,
+  includeHidden = false,
 ): RoofAdoptionContext {
   const levels: SceneNodeLike[] = []
   const buildingByChildLevel = new Map<string, string>()
@@ -246,7 +247,7 @@ function buildRoofAdoptionContext(
           buildingByChildLevel.set(cid, n.id)
         }
       }
-    } else if (n.type === 'wall' && n.visible !== false) {
+    } else if (n.type === 'wall' && (includeHidden || n.visible !== false)) {
       const lid = resolveNodeLevelId(nodes, n, { allowDanglingParentId: false })
       if (!lid) continue
       walledLevelIds.add(lid)
@@ -399,8 +400,9 @@ export function shouldAdoptWallLessRoofLevel(
   nodes: Readonly<Record<string, SceneNodeLike>>,
   targetLevelId: string,
   roofLevel: SceneNodeLike,
+  opts: { readonly includeHidden?: boolean } = {},
 ): boolean {
-  const ctx = buildRoofAdoptionContext(nodes)
+  const ctx = buildRoofAdoptionContext(nodes, opts.includeHidden ?? false)
   return shouldAdoptWallLessRoofLevelWithContext(nodes, ctx, targetLevelId, roofLevel)
 }
 
@@ -420,8 +422,9 @@ export function shouldAdoptRoofSegmentOntoLevel(
   segCenterZ: number,
   halfX: number,
   halfZ: number,
+  opts: { readonly includeHidden?: boolean } = {},
 ): boolean {
-  const ctx = buildRoofAdoptionContext(nodes)
+  const ctx = buildRoofAdoptionContext(nodes, opts.includeHidden ?? false)
   return shouldAdoptRoofSegmentOntoLevelWithContext(
     nodes,
     ctx,
@@ -593,7 +596,7 @@ export function extractCanonicalRoofSegments(
       belongsHere = true
     } else if (enclosingLevelNode !== null) {
       if (!adoptionCtx) {
-        adoptionCtx = buildRoofAdoptionContext(nodes)
+        adoptionCtx = buildRoofAdoptionContext(nodes, includeHidden)
       }
       const absCos = Math.abs(Math.cos(yaw))
       const absSin = Math.abs(Math.sin(yaw))
@@ -821,7 +824,12 @@ export function compileLevelRoofShell(
     hasRoofAbove && isHighestWalled && !isFlatRoof && syntheticSlope > 1e-4 && fallbackBounds !== null
 
   const syntheticGableY = (x: number, z: number): number => {
-    if (!allowSyntheticGable || !Number.isFinite(x) || !Number.isFinite(z)) return baseEaveY
+    if (!allowSyntheticGable || !fallbackBounds || !Number.isFinite(x) || !Number.isFinite(z)) return baseEaveY
+    if (ridgeAlongX) {
+      if (x < fallbackBounds.minX - 1e-6 || x > fallbackBounds.maxX + 1e-6) return baseEaveY
+    } else if (z < fallbackBounds.minZ - 1e-6 || z > fallbackBounds.maxZ + 1e-6) {
+      return baseEaveY
+    }
     const distFromRidge = Math.abs((ridgeAlongX ? z : x) - ridgeCenter)
     const riseM = Math.max(0, halfSpan - distFromRidge) * syntheticSlope
     return baseEaveY + riseM

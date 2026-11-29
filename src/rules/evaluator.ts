@@ -110,9 +110,9 @@ function makeViolation(
   }
 }
 
-function candidateY(candidate: PlacementCandidate): number {
+function candidateFiniteY(candidate: PlacementCandidate): number | null {
   const y = candidate.pos[1]
-  return Number.isFinite(y) ? y : 0
+  return typeof y === 'number' && Number.isFinite(y) ? y : null
 }
 
 function evaluateProhibitedZone(
@@ -164,19 +164,21 @@ function evaluateProhibitedZone(
   // 3. Require placement below ceiling plane (prohibited in attic)
   if (params.requireBelowCeilingForAttic) {
     if (candidate.ceilingHeightM !== undefined && Number.isFinite(candidate.ceilingHeightM)) {
-      const y = candidateY(candidate)
+      const y = candidateFiniteY(candidate)
       const maxAllowedY = resolveThreshold(
         candidate.ceilingHeightM,
         rule.placementMarginM,
         'max',
         mode,
       )
-      if (y > maxAllowedY) {
+      if (y === null || y > maxAllowedY) {
         violations.push(
           makeViolation(
             rule,
             candidate,
-            `${candidate.kind} elevation ${round3(y)}m exceeds ceiling limit ${round3(maxAllowedY)}m (${rule.codeRef}).`,
+            y === null
+              ? `${candidate.kind} has non-finite elevation (${String(candidate.pos[1])}) and fails ceiling limit ${round3(maxAllowedY)}m (${rule.codeRef}).`
+              : `${candidate.kind} elevation ${round3(y)}m exceeds ceiling limit ${round3(maxAllowedY)}m (${rule.codeRef}).`,
           ),
         )
       }
@@ -210,24 +212,27 @@ function evaluateFixtureKeepout(
   const nearFixtures = candidate.nearFixtures
   if (!nearFixtures || nearFixtures.length === 0) return []
 
-  const y = candidateY(candidate)
+  const y = candidateFiniteY(candidate)
   const effMinH = resolveThreshold(params.minHorizontalM, rule.placementMarginM, 'min', mode)
 
   // Vertical keepout checks: in placement mode, forbidden vertical zones expand outward
   // so audit forbidden set is always a subset of placement forbidden set.
-  if (params.verticalBandM) {
-    const [bandLow, bandHigh] = params.verticalBandM
-    const effLow = resolveThreshold(bandLow, rule.placementMarginM, 'max', mode)
-    const effHigh = resolveThreshold(bandHigh, rule.placementMarginM, 'min', mode)
-    if (y < effLow || y > effHigh) return []
-  }
-  if (params.minVerticalM !== undefined && Number.isFinite(params.minVerticalM)) {
-    const effMinV = resolveThreshold(params.minVerticalM, rule.placementMarginM, 'max', mode)
-    if (y < effMinV) return []
-  }
-  if (params.maxVerticalM !== undefined && Number.isFinite(params.maxVerticalM)) {
-    const effMaxV = resolveThreshold(params.maxVerticalM, rule.placementMarginM, 'min', mode)
-    if (y > effMaxV) return []
+  // When `y` is non-finite, fail closed (do not skip the horizontal keepout check).
+  if (y !== null) {
+    if (params.verticalBandM) {
+      const [bandLow, bandHigh] = params.verticalBandM
+      const effLow = resolveThreshold(bandLow, rule.placementMarginM, 'max', mode)
+      const effHigh = resolveThreshold(bandHigh, rule.placementMarginM, 'min', mode)
+      if (y < effLow || y > effHigh) return []
+    }
+    if (params.minVerticalM !== undefined && Number.isFinite(params.minVerticalM)) {
+      const effMinV = resolveThreshold(params.minVerticalM, rule.placementMarginM, 'max', mode)
+      if (y < effMinV) return []
+    }
+    if (params.maxVerticalM !== undefined && Number.isFinite(params.maxVerticalM)) {
+      const effMaxV = resolveThreshold(params.maxVerticalM, rule.placementMarginM, 'min', mode)
+      if (y > effMaxV) return []
+    }
   }
 
   const violations: RuleViolation[] = []
@@ -291,7 +296,7 @@ function evaluateOpeningKeepout(
     if (clearHorizontally) return []
   }
 
-  const y = candidateY(candidate)
+  const y = candidateFiniteY(candidate)
   const hasSill =
     candidate.openingSillYM !== undefined && Number.isFinite(candidate.openingSillYM)
   const hasHead =
@@ -312,7 +317,7 @@ function evaluateOpeningKeepout(
     const maxHeadY = hasHead
       ? (candidate.openingHeadYM as number) + effTrim
       : Number.POSITIVE_INFINITY
-    if ((candidate.openingSillYM as number) <= effSillThreshold && y <= maxHeadY) {
+    if ((candidate.openingSillYM as number) <= effSillThreshold && (y === null || y <= maxHeadY)) {
       return [
         makeViolation(
           rule,
@@ -331,12 +336,14 @@ function evaluateOpeningKeepout(
     const highY = hasHead
       ? (candidate.openingHeadYM as number) + effTrim
       : Number.POSITIVE_INFINITY
-    if (y >= lowY && y <= highY) {
+    if (y === null || (y >= lowY && y <= highY)) {
       return [
         makeViolation(
           rule,
           candidate,
-          `${candidate.role ?? candidate.kind} at y=${round3(y)}m intersects ${candidate.openingKind} opening/trim keepout [${hasSill ? round3(lowY) : '-inf'}m, ${hasHead ? round3(highY) : '+inf'}m] (${rule.codeRef}).`,
+          y === null
+            ? `${candidate.role ?? candidate.kind} has non-finite elevation (${String(candidate.pos[1])}) and fails ${candidate.openingKind} keepout [${hasSill ? round3(lowY) : '-inf'}m, ${hasHead ? round3(highY) : '+inf'}m] (${rule.codeRef}).`
+            : `${candidate.role ?? candidate.kind} at y=${round3(y)}m intersects ${candidate.openingKind} opening/trim keepout [${hasSill ? round3(lowY) : '-inf'}m, ${hasHead ? round3(highY) : '+inf'}m] (${rule.codeRef}).`,
         ),
       ]
     }
@@ -367,7 +374,60 @@ function evaluateElevationBand(
   }
 
   const violations: RuleViolation[] = []
-  const y = candidateY(candidate)
+  const y = candidateFiniteY(candidate)
+  if (y === null) {
+    const hasExplicitHandleY =
+      candidate.handleHeightM !== undefined && Number.isFinite(candidate.handleHeightM)
+    const needsPosY =
+      (params.minYM !== undefined && Number.isFinite(params.minYM)) ||
+      (params.maxYM !== undefined && Number.isFinite(params.maxYM)) ||
+      (params.minAboveFloodRimM !== undefined &&
+        Number.isFinite(params.minAboveFloodRimM) &&
+        candidate.floodRimM !== undefined &&
+        Number.isFinite(candidate.floodRimM)) ||
+      (params.maxHandleHeightM !== undefined &&
+        Number.isFinite(params.maxHandleHeightM) &&
+        !hasExplicitHandleY) ||
+      (params.roofMarginM !== undefined &&
+        Number.isFinite(params.roofMarginM) &&
+        candidate.roofSurfaceYM !== undefined &&
+        Number.isFinite(candidate.roofSurfaceYM)) ||
+      (params.atticThresholdOffsetM !== undefined &&
+        Number.isFinite(params.atticThresholdOffsetM) &&
+        candidate.ceilingHeightM !== undefined &&
+        Number.isFinite(candidate.ceilingHeightM))
+    if (needsPosY) {
+      violations.push(
+        makeViolation(
+          rule,
+          candidate,
+          `${candidate.kind} has non-finite elevation (${String(candidate.pos[1])}) and fails elevation-band check (${rule.codeRef}).`,
+        ),
+      )
+    }
+    if (
+      params.maxHandleHeightM !== undefined &&
+      Number.isFinite(params.maxHandleHeightM) &&
+      hasExplicitHandleY
+    ) {
+      const effMaxHandle = resolveThreshold(
+        params.maxHandleHeightM,
+        rule.placementMarginM,
+        'max',
+        mode,
+      )
+      if ((candidate.handleHeightM as number) > effMaxHandle) {
+        violations.push(
+          makeViolation(
+            rule,
+            candidate,
+            `${candidate.kind} handle height ${round3(candidate.handleHeightM as number)}m exceeds maximum ${round3(effMaxHandle)}m (${rule.codeRef}).`,
+          ),
+        )
+      }
+    }
+    return violations
+  }
 
   if (params.minYM !== undefined && Number.isFinite(params.minYM)) {
     const effMinY = resolveThreshold(params.minYM, rule.placementMarginM, 'min', mode)
@@ -839,28 +899,24 @@ function evaluateWindSeismicThreshold(
     sdc !== undefined && matchesAnyToken(sdc, params.sillBoltSeismicCategories)
   const marginIn = clampNonNegativeMargin(rule.placementMarginM) / INCHES_TO_METERS
 
-  if (
-    candidate.hasRoofTie === false &&
-    ((wind !== undefined && wind >= params.roofTieWindMph) || isHighSeismic)
-  ) {
+  const roofTieByWind = wind !== undefined && wind >= params.roofTieWindMph
+  if (candidate.hasRoofTie === false && (roofTieByWind || isHighSeismic)) {
     violations.push(
       makeViolation(
         rule,
         candidate,
-        `Roof-to-wall tie required at ${wind !== undefined ? `${round3(wind)} mph` : `SDC ${sdc}`} (${rule.codeRef}).`,
+        `Roof-to-wall tie required at ${roofTieByWind ? `${round3(wind)} mph` : `SDC ${sdc}`} (${rule.codeRef}).`,
       ),
     )
   }
 
-  if (
-    candidate.hasStrap === false &&
-    ((wind !== undefined && wind >= params.strapWindMph) || isHighSeismic)
-  ) {
+  const strapByWind = wind !== undefined && wind >= params.strapWindMph
+  if (candidate.hasStrap === false && (strapByWind || isHighSeismic)) {
     violations.push(
       makeViolation(
         rule,
         candidate,
-        `Uplift strap required at ${wind !== undefined ? `${round3(wind)} mph` : `SDC ${sdc}`} (${rule.codeRef}).`,
+        `Uplift strap required at ${strapByWind ? `${round3(wind)} mph` : `SDC ${sdc}`} (${rule.codeRef}).`,
       ),
     )
   }
@@ -879,15 +935,13 @@ function evaluateWindSeismicThreshold(
     )
   }
 
-  if (
-    candidate.hasHoldDown === false &&
-    ((wind !== undefined && wind >= params.holdDownWindMph) || isHighSeismic)
-  ) {
+  const holdDownByWind = wind !== undefined && wind >= params.holdDownWindMph
+  if (candidate.hasHoldDown === false && (holdDownByWind || isHighSeismic)) {
     violations.push(
       makeViolation(
         rule,
         candidate,
-        `Hold-down connector required at ${wind !== undefined ? `${round3(wind)} mph` : `SDC ${sdc}`} (${rule.codeRef}).`,
+        `Hold-down connector required at ${holdDownByWind ? `${round3(wind)} mph` : `SDC ${sdc}`} (${rule.codeRef}).`,
       ),
     )
   }
@@ -1043,12 +1097,14 @@ export function evaluateDeclarativeRules(
 
   const errorCount = violations.filter((v) => v.severity === 'error').length
   const warningCount = violations.filter((v) => v.severity === 'warning').length
+  const infoCount = violations.length - errorCount - warningCount
   const ok = errorCount === 0
   const tool = opts.tool ?? 'evaluate_declarative_rules'
+  const infoPart = infoCount > 0 ? `, ${infoCount} info` : ''
   const summary =
     violations.length === 0
       ? `${opts.trade} audit passed: 0 violations across ${candidates.length} candidate(s) (${activeRules.length} rule(s) evaluated).`
-      : `${opts.trade} audit found ${violations.length} violation(s) (${errorCount} error(s), ${warningCount} warning(s)) across ${candidates.length} candidate(s) (${activeRules.length} rule(s) evaluated).`
+      : `${opts.trade} audit found ${violations.length} violation(s) (${errorCount} error(s), ${warningCount} warning(s)${infoPart}) across ${candidates.length} candidate(s) (${activeRules.length} rule(s) evaluated).`
 
   return {
     ok,
@@ -1078,12 +1134,13 @@ export function validateRuleTable(rules: readonly DeclarativeRule[]): RuleTableV
     const rule = rules[i]!
     const label = rule.id?.trim() ? `rule "${rule.id}" (index ${i})` : `rule at index ${i}`
 
-    if (typeof rule.id !== 'string' || rule.id.trim().length === 0) {
+    const trimmedId = typeof rule.id === 'string' ? rule.id.trim() : ''
+    if (trimmedId.length === 0) {
       errors.push(`${label}: id must be a non-empty string.`)
-    } else if (seenIds.has(rule.id)) {
-      errors.push(`${label}: duplicate rule id "${rule.id}".`)
+    } else if (seenIds.has(trimmedId)) {
+      errors.push(`${label}: duplicate rule id "${trimmedId}".`)
     } else {
-      seenIds.add(rule.id)
+      seenIds.add(trimmedId)
     }
 
     if (typeof rule.codeRef !== 'string' || rule.codeRef.trim().length === 0) {
@@ -1179,8 +1236,11 @@ export function validateRuleTable(rules: readonly DeclarativeRule[]): RuleTableV
         ) {
           errors.push(`${label}: maxHandleHeightM must be a finite number > 0.`)
         }
-        if (rule.params.roofMarginM !== undefined && !Number.isFinite(rule.params.roofMarginM)) {
-          errors.push(`${label}: roofMarginM must be a finite number.`)
+        if (
+          rule.params.roofMarginM !== undefined &&
+          (!Number.isFinite(rule.params.roofMarginM) || rule.params.roofMarginM < 0)
+        ) {
+          errors.push(`${label}: roofMarginM must be a finite number >= 0.`)
         }
         if (
           rule.params.atticThresholdOffsetM !== undefined &&

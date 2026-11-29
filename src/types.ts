@@ -184,6 +184,10 @@ export function segmentIntersectsAabb3(
   const minZ = box.minZ - mz
   const maxZ = box.maxZ + mz
 
+  if (minX > maxX + eps || minY > maxY + eps || minZ > maxZ + eps) {
+    return false
+  }
+
   let tMin = 0
   let tMax = 1
 
@@ -225,7 +229,12 @@ export function createOrientedPrismY(params: {
   yMin: number
   yMax: number
 }): OrientedPrismY {
-  const { centerX, centerZ, cos, sin, lxMin, lxMax, lzMin, lzMax, yMin, yMax } = params
+  const { centerX, centerZ, lxMin, lxMax, lzMin, lzMax, yMin, yMax } = params
+  const rawCos = Number.isFinite(params.cos) ? params.cos : 1
+  const rawSin = Number.isFinite(params.sin) ? params.sin : 0
+  const rotLen = Math.hypot(rawCos, rawSin)
+  const cos = rotLen > 1e-9 ? rawCos / rotLen : 1
+  const sin = rotLen > 1e-9 ? rawSin / rotLen : 0
   let minX = Number.POSITIVE_INFINITY
   let maxX = Number.NEGATIVE_INFINITY
   let minZ = Number.POSITIVE_INFINITY
@@ -363,6 +372,8 @@ export function polylineHorizontalLengthM(path: ReadonlyArray<Vec3>): number {
   return total
 }
 
+const MIN_PATH_SEGMENT_LEN_M = 1e-4
+
 export function countPathBendDegrees(path: ReadonlyArray<Vec3>): number {
   let total = 0
   let prevDir: Vec3 | null = null
@@ -373,7 +384,7 @@ export function countPathBendDegrees(path: ReadonlyArray<Vec3>): number {
     const dy = b[1] - a[1]
     const dz = b[2] - a[2]
     const len = Math.hypot(dx, dy, dz)
-    if (len < 1e-5) continue
+    if (len < MIN_PATH_SEGMENT_LEN_M) continue
     const dir: Vec3 = [dx / len, dy / len, dz / len]
     if (prevDir) {
       const dot = Math.max(-1, Math.min(1, prevDir[0] * dir[0] + prevDir[1] * dir[1] + prevDir[2] * dir[2]))
@@ -396,7 +407,7 @@ export function countPathElbows(path: ReadonlyArray<Vec3>): { elbows90: number; 
     const dy = b[1] - a[1]
     const dz = b[2] - a[2]
     const len = Math.hypot(dx, dy, dz)
-    if (len < 1e-4) continue
+    if (len < MIN_PATH_SEGMENT_LEN_M) continue
     const dir: Vec3 = [dx / len, dy / len, dz / len]
     if (prevDir) {
       const dot = Math.max(-1, Math.min(1, prevDir[0] * dir[0] + prevDir[1] * dir[1] + prevDir[2] * dir[2]))
