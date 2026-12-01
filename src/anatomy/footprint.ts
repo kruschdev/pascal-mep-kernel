@@ -809,12 +809,13 @@ function mergeConnectedBoxes(
 }
 
 /**
- * Compute world/level-local XZ bounds and resolved story height of a level from its visible walls and slabs.
+ * Compute world/level-local XZ bounds and resolved story height of a level from its walls and slabs.
  * Returns `null` when no valid walls or slabs exist on the level.
  */
 export function computeLevelBounds(
   nodes: Readonly<Record<string, SceneNodeLike>>,
   levelId: string | null,
+  opts?: { readonly includeHidden?: boolean; readonly includeUnparented?: boolean },
 ): LevelBounds | null {
   let minX = Number.POSITIVE_INFINITY
   let maxX = Number.NEGATIVE_INFINITY
@@ -822,8 +823,8 @@ export function computeLevelBounds(
   let maxZ = Number.NEGATIVE_INFINITY
 
   for (const n of Object.values(nodes)) {
-    if (n.visible === false) continue
-    if (!belongsToLevel(nodes, n, levelId)) continue
+    if (!opts?.includeHidden && n.visible === false) continue
+    if (!belongsToLevel(nodes, n, levelId, opts)) continue
 
     if (n.type === 'wall' && Array.isArray(n.start) && Array.isArray(n.end)) {
       const sx = Number(n.start[0])
@@ -859,7 +860,16 @@ export function computeLevelBounds(
 
   const widthM = Math.max(0, maxX - minX)
   const depthM = Math.max(0, maxZ - minZ)
-  const heightM = resolveLevelHeightM(nodes, levelId)
+  const heightM = resolveLevelHeightM(
+    nodes,
+    levelId,
+    opts?.includeHidden || opts?.includeUnparented
+      ? {
+          includeHiddenWalls: opts.includeHidden,
+          includeUnparentedWalls: opts.includeUnparented,
+        }
+      : undefined,
+  )
 
   return {
     minX,
@@ -881,6 +891,7 @@ function clusterLevelFootprintsFromNodes(
   slabs: readonly SceneNodeLike[],
   gapToleranceM: number,
   precomputedBounds?: XzBounds2D | null,
+  opts?: { readonly includeHidden?: boolean; readonly includeUnparented?: boolean },
 ): FootprintCluster[] {
   const slabBoxes: Array<{
     id: string
@@ -947,7 +958,7 @@ function clusterLevelFootprintsFromNodes(
   )
 
   if (merged.length === 0) {
-    const b = precomputedBounds !== undefined ? precomputedBounds : computeLevelBounds(nodes, levelId)
+    const b = precomputedBounds !== undefined ? precomputedBounds : computeLevelBounds(nodes, levelId, opts)
     if (!b) return []
     const widthM = Math.max(0, b.maxX - b.minX)
     const depthM = Math.max(0, b.maxZ - b.minZ)
@@ -955,7 +966,16 @@ function clusterLevelFootprintsFromNodes(
     const fallbackH =
       'heightM' in b && typeof (b as LevelBounds).heightM === 'number'
         ? (b as LevelBounds).heightM
-        : resolveLevelHeightM(nodes, levelId)
+        : resolveLevelHeightM(
+            nodes,
+            levelId,
+            opts?.includeHidden || opts?.includeUnparented
+              ? {
+                  includeHiddenWalls: opts.includeHidden,
+                  includeUnparentedWalls: opts.includeUnparented,
+                }
+              : undefined,
+          )
     const globalAvgH =
       wallBoxes.length > 0 ? wallBoxes.reduce((s, w) => s + w.height, 0) / wallBoxes.length : fallbackH
     let fallbackMinElev = Number.POSITIVE_INFINITY
@@ -1050,19 +1070,20 @@ export function clusterLevelFootprints(
   nodes: Readonly<Record<string, SceneNodeLike>>,
   levelId: string | null,
   gapToleranceM = 0.35,
+  opts?: { readonly includeHidden?: boolean; readonly includeUnparented?: boolean },
 ): FootprintCluster[] {
   const walls: SceneNodeLike[] = []
   const slabs: SceneNodeLike[] = []
   for (const n of Object.values(nodes)) {
-    if (n.visible === false) continue
-    if (!belongsToLevel(nodes, n, levelId)) continue
+    if (!opts?.includeHidden && n.visible === false) continue
+    if (!belongsToLevel(nodes, n, levelId, opts)) continue
     if (n.type === 'wall' && Array.isArray(n.start) && Array.isArray(n.end)) {
       walls.push(n)
     } else if (n.type === 'slab' && Array.isArray(n.polygon) && n.polygon.length >= 3) {
       slabs.push(n)
     }
   }
-  return clusterLevelFootprintsFromNodes(nodes, levelId, walls, slabs, gapToleranceM)
+  return clusterLevelFootprintsFromNodes(nodes, levelId, walls, slabs, gapToleranceM, undefined, opts)
 }
 
 /**
@@ -1150,8 +1171,9 @@ export function compileLevelFootprint(
   nodes: Readonly<Record<string, SceneNodeLike>>,
   levelId: string | null = null,
   walls?: readonly CanonicalWall[],
+  opts?: { readonly includeHidden?: boolean; readonly includeUnparented?: boolean },
 ): LevelFootprintModel {
-  const effectiveWalls = walls ?? extractCanonicalWalls(nodes, levelId)
+  const effectiveWalls = walls ?? extractCanonicalWalls(nodes, levelId, opts)
   const { faces: boundedFaces, complete: boundedFacesComplete, aabb: wallAabb } =
     extractBoundedWallFaces(effectiveWalls)
 
@@ -1165,8 +1187,8 @@ export function compileLevelFootprint(
   let bMaxZ = Number.NEGATIVE_INFINITY
 
   for (const n of Object.values(nodes)) {
-    if (n.visible === false) continue
-    if (levelId && !belongsToLevel(nodes, n, levelId)) continue
+    if (!opts?.includeHidden && n.visible === false) continue
+    if (levelId && !belongsToLevel(nodes, n, levelId, opts)) continue
 
     if (n.type === 'zone' || n.type === 'room') {
       roomNodes.push(n)
@@ -1215,35 +1237,42 @@ export function compileLevelFootprint(
     visibleSlabNodes,
     0.35,
     levelBounds2D,
+    opts,
   )
 
   const defaultExteriorEntries = roomPolygons
     .filter((r) => OUTDOOR_ZONE_RE.test(r.normalizedText))
-    .map((r) => ({ polygon: r.polygon, bounds: r.bounds }))
+    .map((r) => ({ polygon: r.polygon, bounds: r.bounds, areaSqM: Math.max(1e-6, polygonArea2D(r.polygon)) }))
   const defaultInteriorEntries = roomPolygons
     .filter((r) => !OUTDOOR_ZONE_RE.test(r.normalizedText))
-    .map((r) => ({ polygon: r.polygon, bounds: r.bounds }))
+    .map((r) => ({ polygon: r.polygon, bounds: r.bounds, areaSqM: Math.max(1e-6, polygonArea2D(r.polygon)) }))
 
-  const pointInRoomList = (
+  const minContainingPolygonArea = (
     px: number,
     pz: number,
     overridePolys: readonly (readonly Vec2[])[] | undefined,
-    defaultEntries: ReadonlyArray<{ readonly polygon: readonly Vec2[]; readonly bounds: XzBounds2D }>,
-  ): boolean => {
+    defaultEntries: ReadonlyArray<{ readonly polygon: readonly Vec2[]; readonly bounds: XzBounds2D; readonly areaSqM: number }>,
+  ): number => {
+    let minArea = Number.POSITIVE_INFINITY
     if (overridePolys !== undefined) {
       for (let i = 0; i < overridePolys.length; i++) {
         const poly = overridePolys[i]!
-        if (poly.length >= 3 && pointInPolygon2D(px, pz, poly)) return true
+        if (poly.length >= 3 && pointInPolygon2D(px, pz, poly)) {
+          const area = Math.max(1e-6, polygonArea2D(poly))
+          if (area < minArea) minArea = area
+        }
       }
-      return false
+      return minArea
     }
     for (let i = 0; i < defaultEntries.length; i++) {
       const e = defaultEntries[i]!
       const eb = e.bounds
       if (px < eb.minX || px > eb.maxX || pz < eb.minZ || pz > eb.maxZ) continue
-      if (e.polygon.length >= 3 && pointInPolygon2D(px, pz, e.polygon)) return true
+      if (e.polygon.length >= 3 && pointInPolygon2D(px, pz, e.polygon)) {
+        if (e.areaSqM < minArea) minArea = e.areaSqM
+      }
     }
-    return false
+    return minArea
   }
 
   const boundedFaceAabbs = boundedFaces.map((f) => polygonBounds2D(f))
@@ -1285,10 +1314,16 @@ export function compileLevelFootprint(
     const outdoorCount = outdoorOverride ? outdoorOverride.length : defaultExteriorEntries.length
     const interiorCount = interiorOverride ? interiorOverride.length : defaultInteriorEntries.length
 
+    const minIntArea = minContainingPolygonArea(px, pz, interiorOverride, defaultInteriorEntries)
+    const minOutArea = minContainingPolygonArea(px, pz, outdoorOverride, defaultExteriorEntries)
+    const inInterior = Number.isFinite(minIntArea)
+    const inOutdoor = Number.isFinite(minOutArea)
+
     if (precedence === 'room-first') {
       const wallTol = opts?.wallToleranceM ?? 0.45
-      if (pointInRoomList(px, pz, interiorOverride, defaultInteriorEntries)) return true
-      if (pointInRoomList(px, pz, outdoorOverride, defaultExteriorEntries)) return false
+      if (inInterior && inOutdoor) return minIntArea < minOutArea
+      if (inInterior) return true
+      if (inOutdoor) return false
 
       if (effectiveWalls.length >= 3) {
         if (wallTol > 0) {
@@ -1310,12 +1345,9 @@ export function compileLevelFootprint(
     // 'wall-first' precedence (Electrical default)
     const wallTol = opts?.wallToleranceM ?? 0.025
     if (effectiveWalls.length === 0) {
-      if (pointInRoomList(px, pz, outdoorOverride, defaultExteriorEntries)) {
-        return false
-      }
-      if (interiorCount > 0) {
-        return pointInRoomList(px, pz, interiorOverride, defaultInteriorEntries)
-      }
+      if (inInterior && inOutdoor) return minIntArea < minOutArea
+      if (inOutdoor) return false
+      if (interiorCount > 0) return inInterior
       return true
     }
 
@@ -1323,10 +1355,13 @@ export function compileLevelFootprint(
     if (proj && proj.distM <= proj.wall.thicknessM / 2 + wallTol) {
       return true
     }
-    if (pointInRoomList(px, pz, outdoorOverride, defaultExteriorEntries)) {
+    if (inInterior && inOutdoor) {
+      return minIntArea < minOutArea
+    }
+    if (inOutdoor) {
       return false
     }
-    if (pointInRoomList(px, pz, interiorOverride, defaultInteriorEntries)) {
+    if (inInterior) {
       return true
     }
     if (boundedFacesComplete) {

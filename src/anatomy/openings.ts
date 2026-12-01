@@ -564,7 +564,7 @@ export function extractLevelOpeningPrisms(
 export function countPathOpeningPrismHits(
   path: readonly Vec3[],
   prisms: readonly OrientedPrismY[],
-  padM = 0,
+  padM: number | Vec3 = 0,
 ): number {
   if (prisms.length === 0 || path.length < 2) return 0
   let hits = 0

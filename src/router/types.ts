@@ -3,7 +3,7 @@
  * Shared contract between `cavity-graph.ts` (cavity compiler) and `shortest-path.ts` (constrained solver).
  */
 
-import type { TradeId, Vec3 } from '../types'
+import type { TradeId, Vec2, Vec3 } from '../types'
 
 export type CavityBand =
   | 'under-sill'
@@ -70,9 +70,9 @@ export type CompileCavityGraphOptions = {
   /** Flat-roof / lower-story ceiling soffit margin below `levelH`. Default: `0.16` if `levelH >= 2.6` else `0.08`. */
   readonly flatSoffitMarginM?: number
   /** Outdoor room polygons excluded from interior plenum cavities. */
-  readonly outdoorPolygons?: readonly (readonly (readonly [number, number])[])[]
+  readonly outdoorPolygons?: readonly (readonly Vec2[])[]
   /** Explicit interior room polygons. */
-  readonly interiorPolygons?: readonly (readonly (readonly [number, number])[])[]
+  readonly interiorPolygons?: readonly (readonly Vec2[])[]
 }
 
 export type LegalCavityGraph = {
@@ -89,6 +89,8 @@ export type LegalCavityGraph = {
   readonly compiledHalfY?: number
   readonly compiledRoofClearanceM?: number
   readonly minBaseWeight?: number
+  readonly outdoorPolygons?: readonly (readonly Vec2[])[]
+  readonly interiorPolygons?: readonly (readonly Vec2[])[]
 }
 
 export type CavityRouteRequest = {
@@ -109,6 +111,8 @@ export type CavityRouteRequest = {
   readonly reserveOnCommit?: boolean
   readonly runId?: string
   readonly ignoreObstacleNodeIds?: ReadonlySet<string>
+  readonly outdoorPolygons?: readonly (readonly Vec2[])[]
+  readonly interiorPolygons?: readonly (readonly Vec2[])[]
 }
 
 export type CavityRouteResult = {

@@ -3,18 +3,37 @@
  * Renders the Aymeric House Cutaway & 4-Trade MEP Showcase Video (1280x720 H.264),
  * palette-optimized GIF (640px), and OpenGraph Social Preview Banner (1280x640 PNG).
  *
- * Uses `@krusch/toolkit/browser` `withBrowser` for crisp HTML/CSS title/outro/overlay cards
+ * Uses headless Chromium for crisp HTML/CSS title/outro/overlay cards
  * and `ffmpeg` for pixel-aligned cutaway wipes, layer dissolves, and live WebGL orbit clips.
  */
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
-import { withBrowser } from '/home/krusch/homelab/lib/browser.js'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
-const KERNEL_DIR = '/home/krusch/homelab/projects/pascal-mep-kernel'
+async function withBrowser(fn: (browser: any) => Promise<void>, launchOpts: Record<string, unknown>) {
+  const modSpec = process.env.PASCAL_BROWSER_MODULE || 'puppeteer'
+  const resolvedSpec =
+    modSpec.startsWith('.') || modSpec.startsWith('/') ? pathToFileURL(path.resolve(modSpec)).href : modSpec
+  const mod: any = await import(resolvedSpec)
+  if (typeof mod.withBrowser === 'function') {
+    return mod.withBrowser(fn, launchOpts)
+  }
+  const puppeteer = mod.default ?? mod
+  const browser = await puppeteer.launch(launchOpts)
+  try {
+    return await fn(browser)
+  } finally {
+    await browser.close().catch(() => {})
+    browser.process?.()?.kill('SIGKILL')
+  }
+}
+
+const KERNEL_DIR = fileURLToPath(new URL('..', import.meta.url))
 const ASSETS_DIR = path.join(KERNEL_DIR, 'assets')
 const SHOTS_DIR = path.join(ASSETS_DIR, 'screenshots')
-const SCRATCH_DIR = '/home/krusch/.gemini/antigravity/brain/963bcb20-fdb9-4c6a-b819-9d02574dad09/scratch'
+const SCRATCH_DIR = process.env.PASCAL_MEDIA_SCRATCH_DIR || path.join(os.tmpdir(), 'pascal-mep-media')
 const FRAMES_DIR = path.join(SCRATCH_DIR, 'video_frames')
 const WORK_DIR = path.join(SCRATCH_DIR, 'video_work')
 

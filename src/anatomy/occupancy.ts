@@ -413,6 +413,11 @@ export function extractBeamPrism(node: SceneNodeLike, levelH = 2.7): OrientedPri
   if (!Array.isArray(node.start) || node.start.length < 2) return null
   if (!Array.isArray(node.end) || node.end.length < 2) return null
 
+  const posOffset = isVec3(node.position) ? node.position : null
+  const dxOff = posOffset ? posOffset[0] : 0
+  const dyOff = posOffset ? posOffset[1] : 0
+  const dzOff = posOffset ? posOffset[2] : 0
+
   const start3D =
     node.start.length >= 3 &&
     typeof node.start[2] === 'number' &&
@@ -422,10 +427,10 @@ export function extractBeamPrism(node: SceneNodeLike, levelH = 2.7): OrientedPri
     typeof node.end[2] === 'number' &&
     Number.isFinite(node.end[2])
 
-  const sx = Number(node.start[0])
-  const sz = Number(start3D ? node.start[2] : node.start[1])
-  const ex = Number(node.end[0])
-  const ez = Number(end3D ? node.end[2] : node.end[1])
+  const sx = Number(node.start[0]) + dxOff
+  const sz = Number(start3D ? node.start[2] : node.start[1]) + dzOff
+  const ex = Number(node.end[0]) + dxOff
+  const ez = Number(end3D ? node.end[2] : node.end[1]) + dzOff
 
   if (!Number.isFinite(sx) || !Number.isFinite(sz) || !Number.isFinite(ex) || !Number.isFinite(ez)) {
     return null
@@ -457,18 +462,20 @@ export function extractBeamPrism(node: SceneNodeLike, levelH = 2.7): OrientedPri
   let yMax: number
   const sy =
     start3D && typeof node.start[1] === 'number' && Number.isFinite(node.start[1])
-      ? node.start[1]
+      ? node.start[1] + dyOff
       : null
   const ey =
     end3D && typeof node.end[1] === 'number' && Number.isFinite(node.end[1])
-      ? node.end[1]
+      ? node.end[1] + dyOff
       : null
   if (typeof node.elevationY === 'number' && Number.isFinite(node.elevationY)) {
-    yMin = node.elevationY - depthM / 2
-    yMax = node.elevationY + depthM / 2
+    const y = node.elevationY + dyOff
+    yMin = y - depthM / 2
+    yMax = y + depthM / 2
   } else if (typeof node.elevation === 'number' && Number.isFinite(node.elevation)) {
-    yMin = node.elevation - depthM / 2
-    yMax = node.elevation + depthM / 2
+    const y = node.elevation + dyOff
+    yMin = y - depthM / 2
+    yMax = y + depthM / 2
   } else if (sy !== null && ey !== null) {
     yMin = Math.min(sy, ey) - depthM / 2
     yMax = Math.max(sy, ey) + depthM / 2
@@ -479,10 +486,11 @@ export function extractBeamPrism(node: SceneNodeLike, levelH = 2.7): OrientedPri
     yMin = ey - depthM / 2
     yMax = ey + depthM / 2
   } else {
-    const y = safeLevelH - depthM / 2
+    const y = safeLevelH - depthM / 2 + dyOff
     yMin = y - depthM / 2
     yMax = y + depthM / 2
   }
+  if (!Number.isFinite(yMin) || !Number.isFinite(yMax)) return null
 
   const ux = bdx / len
   const uz = bdz / len
@@ -750,26 +758,61 @@ export function getPlumbingEquipmentPrism(node: SceneNodeLike): OrientedPrismY |
       d = 0.44
       minY = y + 0.9
       maxY = y + 1.95
-    } else if (
-      eqKind === 'recirc-pump' ||
-      eqKind === 'main-shutoff-prv' ||
-      eqKind === 'backwater-valve' ||
-      eqKind === 'gas-meter'
-    ) {
-      w = 0.32
-      d = 0.32
+    } else if (eqKind === 'water-heater-hpwh') {
+      w = 0.62
+      d = 0.62
       minY = y
-      maxY = y + 0.45
-    } else if (eqKind === 'sump-pump' || eqKind === 'sewage-ejector') {
-      w = 0.48
+      maxY = y + 1.72
+    } else if (eqKind === 'water-heater-tank-gas' || eqKind === 'water-heater-tank-electric') {
+      w = 0.6
+      d = 0.6
+      minY = y
+      maxY = y + 1.55
+    } else if (eqKind === 'boiler-hydronic') {
+      w = 0.6
+      d = 0.6
+      minY = y
+      maxY = y + 1.25
+    } else if (eqKind === 'water-softener') {
+      // Dual resin + brine tank assembly (CAD footprint ~0.76 x 0.40, height ~1.40)
+      w = 0.76
       d = 0.48
       minY = y
-      maxY = y + 0.55
-    } else if (eqKind === 'water-softener' || eqKind === 'pressure-tank') {
+      maxY = y + 1.4
+    } else if (eqKind === 'pressure-tank') {
       w = 0.48
       d = 0.48
       minY = y
       maxY = y + 1.35
+    } else if (eqKind === 'sewage-ejector') {
+      w = 0.56
+      d = 0.56
+      minY = y
+      maxY = y + 0.65
+    } else if (eqKind === 'sump-pump') {
+      w = 0.48
+      d = 0.48
+      minY = y
+      maxY = y + 0.55
+    } else if (eqKind === 'main-shutoff-prv') {
+      w = 0.32
+      d = 0.32
+      minY = y >= 0 ? Math.max(0, y - 0.28) : y - 0.28
+      maxY = y + 0.45
+    } else if (eqKind === 'gas-meter') {
+      w = 0.36
+      d = 0.32
+      minY = y >= 0 ? Math.max(0, y - 0.18) : y - 0.18
+      maxY = y + 0.55
+    } else if (
+      eqKind === 'recirc-pump' ||
+      eqKind === 'backwater-valve' ||
+      eqKind === 'backflow-preventer'
+    ) {
+      w = 0.32
+      d = 0.32
+      minY = y >= 0 ? Math.max(0, y - 0.12) : y - 0.12
+      maxY = y + 0.45
     }
   }
 

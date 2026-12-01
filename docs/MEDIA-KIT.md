@@ -11,7 +11,7 @@ Ready-to-share narrated cutaway video, looping GIF preview, OpenGraph hero banne
 | [`assets/aymeric-house-4trade-cutaway.gif`](../assets/aymeric-house-4trade-cutaway.gif) | `640px` palette-optimized GIF (`2.0 MB`) | README inline preview, Discord, Slack, Reddit |
 | [`assets/screenshots/`](../assets/screenshots) | `1600 x 900` PNGs (`11` shots) | Full Aymeric House layer-by-layer progression (Finished Exterior, 2-Story & Main-Floor Structural, Plumbing, Dual-Wing HVAC, Electrical, Full Cutaway) plus Wawa House and commercial Dental Office visual checks |
 | [`docs/WALKTHROUGH-SCRIPT.md`](./WALKTHROUGH-SCRIPT.md) | Markdown Beat Sheet | Chapter timestamps and studio narration transcript |
-| [`scripts/add-voiceover.sh`](../scripts/add-voiceover.sh) | Bash (`gemini-api tts` + `ffmpeg`) | One-command Gemini 3.8 Flash TTS synthesis and broadcast-normalized AAC muxing |
+| [`scripts/add-voiceover.sh`](../scripts/add-voiceover.sh) | Bash (`gemini-api tts` + `ffmpeg`) | One-command Gemini TTS synthesis and broadcast-normalized AAC muxing |
 
 ## Project Facts (Quick Reference)
 

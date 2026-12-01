@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Synthesizes studio voiceover for assets/aymeric-house-4trade-cutaway.mp4 using
-# Gemini 3.8 Flash TTS (`gemini-api tts`) and muxes broadcast-normalized AAC audio
+# Gemini TTS (`gemini-api tts`) and muxes broadcast-normalized AAC audio
 # cleanly into assets/aymeric-house-4trade-cutaway.mp4 (+faststart).
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VOICE="${VOICE:-Charon}"
-MODEL="${MODEL:-gemini-3.8-flash-tts}"
+MODEL="${MODEL:-gemini-2.5-flash-preview-tts}"
 DRY_RUN=0
 REUSE_WAV=0
 

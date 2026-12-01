@@ -15,7 +15,7 @@ Timed ~58-second showcase beat sheet and studio narration text for `@kruschdev/p
 | `0:42 - 0:54` | 6. Interior Floor Slice & Full Cutaway Orbit | Live slice down to Main Floor to inspect interior rough-in up close, then lift back to Floor 2 for a sweeping 3D orbit of all 1,412 coordinated nodes |
 | `0:54 - 1:00` | 7. Kernel Architecture & Corpus Proof | Three-layer declarative kernel summary: `582/582` unit tests, `145/246` real public Pascal buildings `0/0/0/0` clean, `0` crashes, MIT open source |
 
-## Narration Text (`gemini-3.8-flash-tts`, voice `Charon`)
+## Narration Text (voice `Charon`)
 
 ```text
 This is Aymeric House inside Pascal Editor, starting with the finished two-story architecture: solid stucco walls, pitched roofs, central courtyard, and pool.

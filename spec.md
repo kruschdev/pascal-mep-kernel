@@ -17,9 +17,9 @@
 Auditing all four Pascal plugin repositories (`~30,300` core engine LOC across `autopopulate.ts`, `routing.ts`, `audit.ts`, `openings.ts`, and `building-skeleton.ts`) exposed three structural failure modes that cause recurring cross-trade bugs:
 
 1. **4x Duplicated Spatial Geometry Stack**:
-   - **Level Ordering (`baseElevation: 0` trap)**: `pascal-plugin-hvac`, `pascal-plugin-plumbing` (`framing-interop.ts`), and `pascal-plugin-structural` sort stories by `level` ordinal first because Pascal levels carry `baseElevation: 0` by default; `pascal-plugin-electrical` ([`levelElevationOrder`](file:///home/krusch/homelab/projects/pascal-plugin-electrical/src/nec/routing.ts#L157)) and `pascal-plugin-plumbing`'s internal `getLevelElev` inside [`buildPlumbingRoofYAt`](file:///home/krusch/homelab/projects/pascal-plugin-plumbing/src/ipc/routing.ts#L569) sort by `baseElevation` first, collapsing multi-story buildings to `0`.
-   - **Roof Shell Math (4 copies + 1 internal audit copy)**: `electrical` and `plumbing` only support `flat`/`shed`/`gable` (no `hip`/`dutch`/`mansard`/`conical`, no `width < depth` swap); `hvac` walks only 1 parent hop instead of a full parent `roof` loop; `structural`'s [`extractLevelRoofSegments`](file:///home/krusch/homelab/projects/pascal-plugin-structural/src/cad/building-skeleton.ts#L845) short-circuits before parent `roof` transforms when `levelId === null`.
-   - **Walls & 3D Opening Keepout Prisms**: `plumbing` and `structural` extract native + `type === 'item'` doors/windows but floor-clamp `sillYM` to `0.08 m`; `electrical` ([`extractWallOpeningPrisms`](file:///home/krusch/homelab/projects/pascal-plugin-electrical/src/nec/routing.ts#L1726)) supports `0 m` floor-to-ceiling glass but misses `type === 'item'` openings and `visible === false`; `hvac` has no shared opening extractor.
+   - **Level Ordering (`baseElevation: 0` trap)**: `pascal-plugin-hvac`, `pascal-plugin-plumbing` (`framing-interop.ts`), and `pascal-plugin-structural` sort stories by `level` ordinal first because Pascal levels carry `baseElevation: 0` by default; `pascal-plugin-electrical` (`pascal-plugin-electrical/src/nec/routing.ts#L157` `levelElevationOrder`) and `pascal-plugin-plumbing`'s internal `getLevelElev` inside `buildPlumbingRoofYAt` (`pascal-plugin-plumbing/src/ipc/routing.ts#L569`) sort by `baseElevation` first, collapsing multi-story buildings to `0`.
+   - **Roof Shell Math (4 copies + 1 internal audit copy)**: `electrical` and `plumbing` only support `flat`/`shed`/`gable` (no `hip`/`dutch`/`mansard`/`conical`, no `width < depth` swap); `hvac` walks only 1 parent hop instead of a full parent `roof` loop; `structural`'s `extractLevelRoofSegments` (`pascal-plugin-structural/src/cad/building-skeleton.ts#L845`) short-circuits before parent `roof` transforms when `levelId === null`.
+   - **Walls & 3D Opening Keepout Prisms**: `plumbing` and `structural` extract native + `type === 'item'` doors/windows but floor-clamp `sillYM` to `0.08 m`; `electrical` (`pascal-plugin-electrical/src/nec/routing.ts#L1726` `extractWallOpeningPrisms`) supports `0 m` floor-to-ceiling glass but misses `type === 'item'` openings and `visible === false`; `hvac` has no shared opening extractor.
    - **Concave Footprint & 2D Geometry**: `pointInPolygon2D` is copy-pasted **6 times** across the 4 repos; concave indoor enclosure has **3 incompatible algorithms** (half-edge faces in `electrical`, 8-ray room-first in `hvac`, 16-ray in `structural`).
    - **Cross-Trade Obstacles & Extents**: `Aabb3` has **2 incompatible shapes** (`{ min: Vec3, max: Vec3 }` in `electrical` vs `{ minX, minY, minZ, maxX, maxY, maxZ }` in `hvac`/`plumbing`); `structural:beam` 2D/3D parsing, diagonal subdivision, and pipe/conduit ODs drift across plugins.
 2. **Post-Hoc Obstacle Dodging Instead of Legal-Space-First Routing**:
@@ -55,7 +55,7 @@ Auditing all four Pascal plugin repositories (`~30,300` core engine LOC across `
 
 ## 3. Package Layout & Interface Contracts (`@kruschdev/pascal-mep-kernel`)
 
-New standalone MIT package at `/home/krusch/homelab/projects/pascal-mep-kernel`:
+New standalone MIT package at `projects/pascal-mep-kernel`:
 
 ```text
 projects/pascal-mep-kernel/
@@ -400,6 +400,6 @@ Before declaring any wave (or the full refactor) complete:
 1. **Kernel Verification**: `cd projects/pascal-mep-kernel && bun run check-types && bun test && bun run check:purity && bun run build`.
 2. **All 4 Plugin Suites**: `bun run check` (`tsc --noEmit`, `bun test src`, `bun run check:render` `5/5`, `bun run build`) in `electrical`, `hvac`, `plumbing`, and `structural` (`>= 360` tests passing, `20 / 20` boundary gates).
 3. **246-Building Real Pascal Corpus Gate**: Run `audit_pascal_public_houses.ts` across all 246 real uploaded Pascal scenes verifying `0` crashes, `0` NaN, `0` SSRF/scheme leaks, `100%` flagship demo CLEAN, and `>=` baseline CLEAN count on every single trade.
-4. **3-Family Referee Audit (`runThreeFamilyRefereeAudit`)**: Run concurrent 3-family audits (`qwen3-coder-30b-moe:latest` on `kruschserv:18080` + `gemini-3.8-flash` + OpenRouter `deepseek/deepseek-v3.2`) against this frozen `spec.md` until **`isConverged: true`, `consecutiveZeroPasses >= 2`, `hasContagion: false`**.
-5. **Pre-Commit Invariant Audit**: Run `krusch_context_nudge({ trigger: "pre_commit", code: "<unified_diff>" })` and persist convergence receipt via `krusch_context_remember`.
+4. **Independent Multi-Family Referee Audit**: Run concurrent multi-family code audits against this frozen `spec.md` until **`isConverged: true`, `consecutiveZeroPasses >= 2`, `hasContagion: false`**.
+5. **Pre-Commit Invariant Audit**: Audit the staged unified diff against all recorded project invariants (`INV-MEP-01..11`) before committing.
 6. **Strictly Local Commits**: Commit each repo locally under `kruschdev <kruschdev@users.noreply.github.com>` and stop for explicit user review before any `git push` or npm publish.

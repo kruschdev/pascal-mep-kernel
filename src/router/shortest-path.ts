@@ -25,6 +25,8 @@
 import {
   type BuildingAnatomy,
   type CanonicalWall,
+  type FootprintPointOptions,
+  type FootprintSegmentOptions,
   type LevelFootprintModel,
   type LevelRoofShell,
   type SegmentClashParams,
@@ -217,9 +219,10 @@ function segmentHitsAnyOpening(
   a: Vec3,
   b: Vec3,
   prisms: readonly TaggedOpeningPrism[],
+  padM: number | Vec3 = 0,
 ): boolean {
   for (let i = 0; i < prisms.length; i++) {
-    if (segmentIntersectsOrientedPrismY(a, b, prisms[i]!, 0)) return true
+    if (segmentIntersectsOrientedPrismY(a, b, prisms[i]!, padM)) return true
   }
   return false
 }
@@ -257,8 +260,10 @@ type SegmentEvalContext = {
   readonly occupancy: TradeOccupancyGrid
   readonly clashParams: SegmentClashParams
   readonly openingPrisms: readonly TaggedOpeningPrism[]
+  readonly openingPad: Vec3
   readonly roofShell: LevelRoofShell
   readonly footprint: LevelFootprintModel
+  readonly fpPointOpts: FootprintPointOptions | undefined
   readonly halfY: number
   readonly roofClearanceM: number
   readonly mode: RoutingPhysicsMode
@@ -347,21 +352,22 @@ function evaluatePolyline(
       ctx.encounteredObstacleIds.add(obs.nodeId)
     }
 
-    if (segmentHitsAnyOpening(a, b, ctx.openingPrisms)) {
+    if (segmentHitsAnyOpening(a, b, ctx.openingPrisms, ctx.openingPad)) {
       openingHits += 1
     }
 
     if (footprintOk) {
       const segStartSkip = i === 1 && allowStartExteriorMargin
       const segEndSkip = i === points.length - 1 && allowEndExteriorMargin
-      const segFpOpts =
+      const segFpOpts: FootprintSegmentOptions | undefined =
         segStartSkip || segEndSkip
           ? {
+              ...ctx.fpPointOpts,
               skipExteriorEndpointMarginM: 0.35,
               allowStartExteriorSkip: segStartSkip,
               allowEndExteriorSkip: segEndSkip,
             }
-          : undefined
+          : ctx.fpPointOpts
       if (!ctx.footprint.isSegmentInside(a, b, segFpOpts)) {
         footprintOk = false
       }
@@ -689,7 +695,7 @@ function buildSpliceConnections(
   ctx: SegmentEvalContext,
   maxBendDegrees?: number,
 ): SpliceConnection[] {
-  const endpointExterior = !ctx.footprint.isPointInside(endpoint[0], endpoint[2])
+  const endpointExterior = !ctx.footprint.isPointInside(endpoint[0], endpoint[2], ctx.fpPointOpts)
   const localCandidates = selectCandidateSpliceVertices(endpoint, graph, allowedBandSet, false)
   const localResults = evaluateSpliceBatch(
     endpoint,
@@ -953,7 +959,7 @@ function runConstrainedAStar(params: {
         let fullEvaluated = true
 
         if (!skipOpeningCheck) {
-          openingHit = segmentHitsAnyOpening(uPos, vPos, ctx.openingPrisms)
+          openingHit = segmentHitsAnyOpening(uPos, vPos, ctx.openingPrisms, ctx.openingPad)
         }
         if (!allowDegraded && openingHit) {
           fullEvaluated = false
@@ -964,7 +970,7 @@ function runConstrainedAStar(params: {
           if (!allowDegraded && !roofOk) {
             fullEvaluated = false
           } else {
-            footprintOk = ctx.footprint.isSegmentInside(uPos, vPos)
+            footprintOk = ctx.footprint.isSegmentInside(uPos, vPos, ctx.fpPointOpts)
           }
         }
 
@@ -1394,8 +1400,8 @@ function applyLateralStagger(
 
   const firstPt = rawPoints[0]!
   const lastPt = rawPoints[rawPoints.length - 1]!
-  const allowStartExteriorMargin = !ctx.footprint.isPointInside(firstPt[0], firstPt[2])
-  const allowEndExteriorMargin = !ctx.footprint.isPointInside(lastPt[0], lastPt[2])
+  const allowStartExteriorMargin = !ctx.footprint.isPointInside(firstPt[0], firstPt[2], ctx.fpPointOpts)
+  const allowEndExteriorMargin = !ctx.footprint.isPointInside(lastPt[0], lastPt[2], ctx.fpPointOpts)
 
   // Determine the wall (if any) that each horizontal segment runs parallel along
   const segCount = rawPoints.length - 1
@@ -1437,7 +1443,11 @@ function applyLateralStagger(
 
   // Orient each wall's primary normal toward the interior footprint so corners miter consistently
   const wallNormalSign = new Map<string, number>()
-  const strictInteriorOpts = { precedence: 'room-first' as const, wallToleranceM: 0 }
+  const strictInteriorOpts: FootprintPointOptions = {
+    ...ctx.fpPointOpts,
+    precedence: 'room-first',
+    wallToleranceM: 0,
+  }
   for (let k = 0; k < segCount; k++) {
     const w = segWalls[k]
     if (!w || wallNormalSign.has(w.id)) continue
@@ -1557,16 +1567,17 @@ function shapeEuclideanCavity(
     allowEndSkip: boolean,
   ): boolean => {
     if (ctx.occupancy.segmentClashes(a, b, ctx.clashParams).length > 0) return false
-    if (segmentHitsAnyOpening(a, b, ctx.openingPrisms)) return false
+    if (segmentHitsAnyOpening(a, b, ctx.openingPrisms, ctx.openingPad)) return false
     if (!ctx.roofShell.isPathClearOfRoof([a, b], ctx.halfY, ctx.roofClearanceM)) return false
-    const fpOpts =
+    const fpOpts: FootprintSegmentOptions | undefined =
       allowStartSkip || allowEndSkip
         ? {
+            ...ctx.fpPointOpts,
             skipExteriorEndpointMarginM: 0.35,
             allowStartExteriorSkip: allowStartSkip,
             allowEndExteriorSkip: allowEndSkip,
           }
-        : undefined
+        : ctx.fpPointOpts
     if (!ctx.footprint.isSegmentInside(a, b, fpOpts)) return false
     if (ctx.minHorizY !== undefined && distXZ(a, b) > 0.01) {
       if (a[1] < ctx.minHorizY - 1e-4 || b[1] < ctx.minHorizY - 1e-4) return false
@@ -1941,13 +1952,30 @@ export function routeInLegalCavities(params: RouteInLegalCavitiesParams): Cavity
     ignoreNodeIds: request.ignoreObstacleNodeIds,
   }
 
+  const openingPad: Vec3 = [halfXZ, halfY, halfXZ]
+  const resolvedOutdoorPolygons = request.outdoorPolygons ?? graph.outdoorPolygons
+  const resolvedInteriorPolygons = request.interiorPolygons ?? graph.interiorPolygons
+  const fpPointOpts: FootprintPointOptions | undefined =
+    resolvedOutdoorPolygons !== undefined || resolvedInteriorPolygons !== undefined
+      ? {
+          ...(resolvedOutdoorPolygons !== undefined
+            ? { outdoorPolygons: resolvedOutdoorPolygons }
+            : {}),
+          ...(resolvedInteriorPolygons !== undefined
+            ? { interiorPolygons: resolvedInteriorPolygons }
+            : {}),
+        }
+      : undefined
+
   const encounteredObstacleIds = new Set<string>()
   const ctx: SegmentEvalContext = {
     occupancy,
     clashParams,
     openingPrisms,
+    openingPad,
     roofShell,
     footprint,
+    fpPointOpts,
     halfY,
     roofClearanceM,
     mode: request.mode,
@@ -1974,6 +2002,7 @@ export function routeInLegalCavities(params: RouteInLegalCavitiesParams): Cavity
       openingPrisms,
       roofShell,
       footprint,
+      fpPointOpts,
       halfXZ,
       halfY,
       clearanceM,
@@ -2005,8 +2034,8 @@ export function routeInLegalCavities(params: RouteInLegalCavitiesParams): Cavity
   }
   const minWeightScale = Math.max(1e-6, minBaseWeight * (request.preferWallFollowing ? 0.85 : 1.0))
 
-  const startExterior = !footprint.isPointInside(from[0], from[2])
-  const endExterior = !footprint.isPointInside(to[0], to[2])
+  const startExterior = !footprint.isPointInside(from[0], from[2], fpPointOpts)
+  const endExterior = !footprint.isPointInside(to[0], to[2], fpPointOpts)
 
   // Evaluate optional legal direct same-cavity shortcut
   const sharedDirect = resolveSharedDirectBand(from, to, graph, walls, allowedBandSet, request.mode)
@@ -2174,6 +2203,7 @@ export function routeInLegalCavities(params: RouteInLegalCavitiesParams): Cavity
     openingPrisms,
     roofShell,
     footprint,
+    fpPointOpts,
     halfXZ,
     halfY,
     clearanceM,
@@ -2194,6 +2224,7 @@ function finalizeRouteResult(params: {
   readonly openingPrisms: readonly TaggedOpeningPrism[]
   readonly roofShell: LevelRoofShell
   readonly footprint: LevelFootprintModel
+  readonly fpPointOpts: FootprintPointOptions | undefined
   readonly halfXZ: number
   readonly halfY: number
   readonly clearanceM: number
@@ -2210,6 +2241,7 @@ function finalizeRouteResult(params: {
     openingPrisms,
     roofShell,
     footprint,
+    fpPointOpts,
     halfXZ,
     halfY,
     clearanceM,
@@ -2230,21 +2262,22 @@ function finalizeRouteResult(params: {
     if (!clashSet.has(id)) avoidedObstacleIds.push(id)
   }
 
-  const openingHits = countPathOpeningPrismHits(path, openingPrisms, 0)
+  const openingHits = countPathOpeningPrismHits(path, openingPrisms, [halfXZ, halfY, halfXZ])
   const roofViolation = !roofShell.isPathClearOfRoof(path, halfY, roofClearanceM)
 
   const sanitizedFrom = sanitizeVec3(request.from)
   const sanitizedTo = sanitizeVec3(request.to)
-  const startExterior = !footprint.isPointInside(sanitizedFrom[0], sanitizedFrom[2])
-  const endExterior = !footprint.isPointInside(sanitizedTo[0], sanitizedTo[2])
+  const startExterior = !footprint.isPointInside(sanitizedFrom[0], sanitizedFrom[2], fpPointOpts)
+  const endExterior = !footprint.isPointInside(sanitizedTo[0], sanitizedTo[2], fpPointOpts)
   const outdoorVoidViolation =
     startExterior || endExterior
       ? footprint.pathCrossesOutdoorVoid(path, {
+          ...fpPointOpts,
           skipExteriorEndpointMarginM: 0.35,
           allowStartExteriorSkip: startExterior,
           allowEndExteriorSkip: endExterior,
         })
-      : footprint.pathCrossesOutdoorVoid(path)
+      : footprint.pathCrossesOutdoorVoid(path, fpPointOpts)
 
   const lengthM = round4(polylineLengthM(path))
   const horizontalLengthM = round4(polylineHorizontalLengthM(path))

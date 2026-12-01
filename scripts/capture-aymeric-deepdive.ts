@@ -10,11 +10,30 @@
  * Always guarantees Left Pane = 3D Aymeric House and Right Pane = Trade Schedule.
  */
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
-import { withBrowser } from '/home/krusch/homelab/lib/browser.js'
+import { pathToFileURL } from 'node:url'
+
+async function withBrowser(fn: (browser: any) => Promise<void>, launchOpts: Record<string, unknown>) {
+  const modSpec = process.env.PASCAL_BROWSER_MODULE || 'puppeteer'
+  const resolvedSpec =
+    modSpec.startsWith('.') || modSpec.startsWith('/') ? pathToFileURL(path.resolve(modSpec)).href : modSpec
+  const mod: any = await import(resolvedSpec)
+  if (typeof mod.withBrowser === 'function') {
+    return mod.withBrowser(fn, launchOpts)
+  }
+  const puppeteer = mod.default ?? mod
+  const browser = await puppeteer.launch(launchOpts)
+  try {
+    return await fn(browser)
+  } finally {
+    await browser.close().catch(() => {})
+    browser.process?.()?.kill('SIGKILL')
+  }
+}
 
 const BASE_URL = process.env.PASCAL_BASE_URL || 'http://localhost:13210'
-const SCRATCH_DIR = '/home/krusch/.gemini/antigravity/brain/963bcb20-fdb9-4c6a-b819-9d02574dad09/scratch'
+const SCRATCH_DIR = process.env.PASCAL_MEDIA_SCRATCH_DIR || path.join(os.tmpdir(), 'pascal-mep-media')
 const OUT_DIR = path.join(SCRATCH_DIR, 'deepdive_clean')
 fs.mkdirSync(OUT_DIR, { recursive: true })
 

@@ -607,7 +607,7 @@ describe('Layer 1 Audit Fixes — Regression Suite', () => {
       expect(match).not.toBeNull()
       const re = new RegExp(match![1]!.slice(1, -1))
       expect(re.test('/etc/passwd')).toBe(true)
-      expect(re.test('/home/krusch/package.json')).toBe(true)
+      expect(re.test('/opt/app/package.json')).toBe(true)
       expect(re.test('@pascal-app/core')).toBe(true)
       expect(re.test('node:fs')).toBe(true)
       expect(re.test('three')).toBe(true)

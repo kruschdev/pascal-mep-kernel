@@ -308,7 +308,7 @@ export function compileBuildingAnatomy(
         opts?.includeHidden || opts?.includeUnparented
           ? { includeHidden: opts.includeHidden, includeUnparented: opts.includeUnparented }
           : undefined
-      const fp = compileLevelFootprint(nodes, levelId, getWalls(levelId, wallOpts))
+      const fp = compileLevelFootprint(nodes, levelId, getWalls(levelId, wallOpts), wallOpts)
       Object.freeze(fp.boundedFaces)
       Object.freeze(fp.roomPolygons)
       for (const cluster of fp.clusters) {

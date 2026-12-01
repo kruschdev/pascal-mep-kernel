@@ -32,7 +32,7 @@ import type {
   LevelRoofShell,
   TaggedOpeningPrism,
 } from '../anatomy'
-import { type Vec3, round3, segmentIntersectsOrientedPrismY } from '../types'
+import { type Vec2, type Vec3, round3, segmentIntersectsOrientedPrismY } from '../types'
 import type {
   CavityBand,
   CavityEdge,
@@ -373,24 +373,48 @@ export function compileLegalCavityGraph(
   }
 
   const openingPad: Vec3 = [halfXZ, halfY, halfXZ]
+  const frozenOutdoorPolygons: readonly (readonly Vec2[])[] | undefined =
+    opts.outdoorPolygons !== undefined
+      ? Object.freeze(
+          opts.outdoorPolygons.map((poly) =>
+            Object.freeze(
+              (Array.isArray(poly) ? poly : []).map((pt) =>
+                Object.freeze([Number(pt?.[0]), Number(pt?.[1])] as const),
+              ),
+            ),
+          ),
+        )
+      : undefined
+  const frozenInteriorPolygons: readonly (readonly Vec2[])[] | undefined =
+    opts.interiorPolygons !== undefined
+      ? Object.freeze(
+          opts.interiorPolygons.map((poly) =>
+            Object.freeze(
+              (Array.isArray(poly) ? poly : []).map((pt) =>
+                Object.freeze([Number(pt?.[0]), Number(pt?.[1])] as const),
+              ),
+            ),
+          ),
+        )
+      : undefined
   const fpPointOpts: FootprintPointOptions = {
     precedence: 'room-first',
     wallToleranceM: FOOTPRINT_STRICT_WALL_TOL_M,
-    outdoorPolygons: opts.outdoorPolygons,
-    interiorPolygons: opts.interiorPolygons,
+    outdoorPolygons: frozenOutdoorPolygons,
+    interiorPolygons: frozenInteriorPolygons,
   }
   const fpStrictPointOpts: FootprintPointOptions = {
     precedence: 'room-first',
     wallToleranceM: 0,
-    outdoorPolygons: opts.outdoorPolygons,
-    interiorPolygons: opts.interiorPolygons,
+    outdoorPolygons: frozenOutdoorPolygons,
+    interiorPolygons: frozenInteriorPolygons,
   }
   const baseSegmentStepM = 0.35
   const fpSegmentOpts: FootprintSegmentOptions = {
     precedence: 'room-first',
     wallToleranceM: FOOTPRINT_STRICT_WALL_TOL_M,
-    outdoorPolygons: opts.outdoorPolygons,
-    interiorPolygons: opts.interiorPolygons,
+    outdoorPolygons: frozenOutdoorPolygons,
+    interiorPolygons: frozenInteriorPolygons,
     stepM: baseSegmentStepM,
   }
 
@@ -1506,6 +1530,8 @@ export function compileLegalCavityGraph(
     compiledHalfY: halfY,
     compiledRoofClearanceM: roofClearanceM,
     minBaseWeight,
+    ...(frozenOutdoorPolygons !== undefined ? { outdoorPolygons: frozenOutdoorPolygons } : {}),
+    ...(frozenInteriorPolygons !== undefined ? { interiorPolygons: frozenInteriorPolygons } : {}),
   }
 }
 

@@ -3,17 +3,37 @@
  * Captures fully-settled live Pascal Editor screenshots and smooth WebGL 3D orbit
  * frame sequences for the Aymeric House Cutaway & 4-Trade MEP Media Kit.
  *
- * Strictly uses `@krusch/toolkit/browser` `withBrowser` + hardware EGL to guarantee
+ * Uses deterministic `try / finally` browser teardown + hardware EGL to guarantee
  * zero orphan headless browser processes.
  */
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
-import { withBrowser } from '/home/krusch/homelab/lib/browser.js'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+async function withBrowser(fn: (browser: any) => Promise<void>, launchOpts: Record<string, unknown>) {
+  const modSpec = process.env.PASCAL_BROWSER_MODULE || 'puppeteer'
+  const resolvedSpec =
+    modSpec.startsWith('.') || modSpec.startsWith('/') ? pathToFileURL(path.resolve(modSpec)).href : modSpec
+  const mod: any = await import(resolvedSpec)
+  if (typeof mod.withBrowser === 'function') {
+    return mod.withBrowser(fn, launchOpts)
+  }
+  const puppeteer = mod.default ?? mod
+  const browser = await puppeteer.launch(launchOpts)
+  try {
+    return await fn(browser)
+  } finally {
+    await browser.close().catch(() => {})
+    browser.process?.()?.kill('SIGKILL')
+  }
+}
 
 const BASE_URL = process.env.PASCAL_BASE_URL || 'http://localhost:13210'
-const KERNEL_DIR = '/home/krusch/homelab/projects/pascal-mep-kernel'
+const KERNEL_DIR = fileURLToPath(new URL('..', import.meta.url))
 const SHOTS_DIR = path.join(KERNEL_DIR, 'assets', 'screenshots')
-const FRAMES_DIR = '/home/krusch/.gemini/antigravity/brain/963bcb20-fdb9-4c6a-b819-9d02574dad09/scratch/video_frames'
+const SCRATCH_DIR = process.env.PASCAL_MEDIA_SCRATCH_DIR || path.join(os.tmpdir(), 'pascal-mep-media')
+const FRAMES_DIR = process.env.PASCAL_VIDEO_FRAMES_DIR || path.join(SCRATCH_DIR, 'video_frames')
 
 fs.mkdirSync(SHOTS_DIR, { recursive: true })
 fs.mkdirSync(FRAMES_DIR, { recursive: true })
