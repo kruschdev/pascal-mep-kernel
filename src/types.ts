@@ -365,7 +365,7 @@ export function orientedPrismIntersectsAabb3(prism: OrientedPrismY, box: Aabb3):
     const rPrism =
       pHx * Math.abs(prism.cos * ax + prism.sin * az) +
       pHz * Math.abs(-prism.sin * ax + prism.cos * az)
-    if (dist >= rBox + rPrism - 1e-6) return false
+    if (!(dist < rBox + rPrism - 1e-6)) return false
   }
   return true
 }

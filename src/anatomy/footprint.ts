@@ -392,7 +392,17 @@ export function extractBoundedWallFaces(
     return { faces: [], complete: false, aabb: null }
   }
 
-  const validWalls = walls.filter((w) => w.lengthM >= 1e-4)
+  const validWalls = walls.filter(
+    (w) =>
+      Number.isFinite(w.lengthM) &&
+      w.lengthM >= 1e-4 &&
+      Number.isFinite(w.start[0]) &&
+      Number.isFinite(w.start[1]) &&
+      Number.isFinite(w.end[0]) &&
+      Number.isFinite(w.end[1]) &&
+      Number.isFinite(w.ux) &&
+      Number.isFinite(w.uz),
+  )
   if (validWalls.length === 0) {
     return { faces: [], complete: false, aabb: null }
   }
@@ -646,7 +656,7 @@ export function isPointEnclosedByWalls(
   pz: number,
   walls: readonly CanonicalWall[],
 ): boolean {
-  if (walls.length < 3) return false
+  if (!Number.isFinite(px) || !Number.isFinite(pz) || walls.length < 3) return false
   const RAYS = 16
   const phase = 0.037 // irrational-like offset avoids dead-parallel rays and corner grazing
   for (let k = 0; k < RAYS; k++) {

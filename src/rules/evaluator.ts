@@ -222,6 +222,15 @@ function evaluateFixtureKeepout(
   const nearFixtures = candidate.nearFixtures
   if (!nearFixtures || nearFixtures.length === 0) return []
 
+  if (!Number.isFinite(params.minHorizontalM)) {
+    return [
+      makeViolation(
+        rule,
+        candidate,
+        `Invalid non-finite fixture-keepout minHorizontalM threshold (${rule.codeRef}).`,
+      ),
+    ]
+  }
   const y = candidateFiniteY(candidate)
   const effMinH = resolveThreshold(params.minHorizontalM, rule.placementMarginM, 'min', mode)
 
@@ -303,6 +312,15 @@ function evaluateOpeningKeepout(
   if (candidate.openingKind === 'door' && !params.blockDoors) return []
   if (candidate.openingKind === 'window' && !params.blockWindows) return []
 
+  if (!Number.isFinite(params.trimClearanceM)) {
+    return [
+      makeViolation(
+        rule,
+        candidate,
+        `Invalid non-finite opening-keepout trimClearanceM threshold (${rule.codeRef}).`,
+      ),
+    ]
+  }
   const effTrim = resolveThreshold(params.trimClearanceM, rule.placementMarginM, 'min', mode)
 
   // Fail closed on non-finite opening geometry measurements (INV-MEP-08)
@@ -650,6 +668,20 @@ function evaluateWorkingSpace(
     !matchesAnyToken(candidate.role, params.targetKinds)
   ) {
     return []
+  }
+
+  if (
+    !Number.isFinite(params.widthM) ||
+    !Number.isFinite(params.depthM) ||
+    !Number.isFinite(params.heightM)
+  ) {
+    return [
+      makeViolation(
+        rule,
+        candidate,
+        `Invalid non-finite working-space rule thresholds (${rule.codeRef}).`,
+      ),
+    ]
   }
 
   const violations: RuleViolation[] = []
@@ -1021,6 +1053,21 @@ function evaluateWindSeismicThreshold(
         `Non-finite design wind speed (${String(candidate.designWindMph)}) (${rule.codeRef}).`,
       ),
     )
+  }
+  if (
+    !Number.isFinite(params.roofTieWindMph) ||
+    !Number.isFinite(params.strapWindMph) ||
+    !Number.isFinite(params.heavyStrapWindMph) ||
+    !Number.isFinite(params.holdDownWindMph) ||
+    !Number.isFinite(params.minFootingWidthIn)
+  ) {
+    return [
+      makeViolation(
+        rule,
+        candidate,
+        `Invalid non-finite wind-seismic-threshold rule parameters (${rule.codeRef}).`,
+      ),
+    ]
   }
   const sdc = candidate.seismicDesignCategory
   const isHighSeismic = sdc !== undefined && matchesAnyToken(sdc, params.highSeismicCategories)

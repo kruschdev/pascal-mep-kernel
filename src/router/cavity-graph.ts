@@ -1365,7 +1365,7 @@ export function compileLegalCavityGraph(
               return true
             }
           }
-        } else if (vertices.length + 2 <= MAX_TOTAL_VERTICES_TARGET) {
+        } else if (vertices.length + (isAxisAligned ? 1 : 2) <= MAX_TOTAL_VERTICES_TARGET) {
           const plumbPos: Vec3 = [srcPos[0], targetPos[1], srcPos[2]]
           const plumbOk =
             footprint.isPointInside(plumbPos[0], plumbPos[2], fpPointOpts) &&

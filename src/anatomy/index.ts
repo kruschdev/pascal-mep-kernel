@@ -356,11 +356,12 @@ export function compileBuildingAnatomy(
       // When `includeHidden` is true and no explicit `wallBounds` were provided, omit `wallBounds`
       // so `compileLevelRoofShell` computes bounds including hidden walls instead of reusing
       // visible-only `getFootprint(levelId).bounds`.
-      const resolvedWallBounds = opts?.wallBounds
-        ? opts.wallBounds
-        : includeHidden
-          ? null
-          : (getFootprint(normLevelId).bounds ?? null)
+      const resolvedWallBounds =
+        opts?.wallBounds !== undefined
+          ? opts.wallBounds
+          : includeHidden
+            ? null
+            : (getFootprint(normLevelId).bounds ?? null)
       const shell = compileLevelRoofShell(nodes, normLevelId, wallH, {
         ...opts,
         wallBounds: resolvedWallBounds,

@@ -536,11 +536,17 @@ export function extractColumnPrism(node: SceneNodeLike, levelH = 2.7): OrientedP
 
   const isStructuralCol = node.type === 'structural:column'
   const w = isStructuralCol
-    ? (positiveFinite(node.widthIn) ?? 5.5) * INCHES_TO_METERS
-    : positiveFinite(node.width) ?? 0.25
+    ? positiveFinite(node.widthIn) !== null
+      ? positiveFinite(node.widthIn)! * INCHES_TO_METERS
+      : positiveFinite(node.width) ?? 5.5 * INCHES_TO_METERS
+    : positiveFinite(node.width) ??
+      (positiveFinite(node.widthIn) !== null ? positiveFinite(node.widthIn)! * INCHES_TO_METERS : 0.25)
   const d = isStructuralCol
-    ? (positiveFinite(node.depthIn) ?? 5.5) * INCHES_TO_METERS
-    : positiveFinite(node.depth) ?? w
+    ? positiveFinite(node.depthIn) !== null
+      ? positiveFinite(node.depthIn)! * INCHES_TO_METERS
+      : positiveFinite(node.depth) ?? w
+    : positiveFinite(node.depth) ??
+      (positiveFinite(node.depthIn) !== null ? positiveFinite(node.depthIn)! * INCHES_TO_METERS : w)
   const h = isStructuralCol
     ? positiveFinite(node.heightM) ?? positiveFinite(node.height) ?? safeLevelH
     : positiveFinite(node.height) ?? positiveFinite(node.heightM) ?? safeLevelH
@@ -1485,12 +1491,13 @@ export class TradeOccupancyGrid {
     const clearanceM = clampNonNegative(params.clearanceM, DEFAULT_CLEARANCE_M)
     const nodeId = params.nodeId ?? reservationId
 
-    const validPrism =
+    const hasValidPrismScalars =
       params.prism !== undefined &&
       Number.isFinite(params.prism.centerX) &&
       Number.isFinite(params.prism.centerZ) &&
       Number.isFinite(params.prism.cos) &&
       Number.isFinite(params.prism.sin) &&
+      Math.hypot(params.prism.cos, params.prism.sin) > 1e-6 &&
       Number.isFinite(params.prism.lxMin) &&
       Number.isFinite(params.prism.lxMax) &&
       Number.isFinite(params.prism.lzMin) &&
@@ -1500,8 +1507,20 @@ export class TradeOccupancyGrid {
       params.prism.lxMin <= params.prism.lxMax &&
       params.prism.lzMin <= params.prism.lzMax &&
       params.prism.yMin <= params.prism.yMax
-        ? params.prism
-        : undefined
+    const validPrism = hasValidPrismScalars
+      ? createOrientedPrismY({
+          centerX: params.prism!.centerX,
+          centerZ: params.prism!.centerZ,
+          cos: params.prism!.cos,
+          sin: params.prism!.sin,
+          lxMin: params.prism!.lxMin,
+          lxMax: params.prism!.lxMax,
+          lzMin: params.prism!.lzMin,
+          lzMax: params.prism!.lzMax,
+          yMin: params.prism!.yMin,
+          yMax: params.prism!.yMax,
+        })
+      : undefined
     const rawAabb = validPrism ? validPrism.aabb : params.aabb
     const boxValid =
       rawAabb !== null &&
