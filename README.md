@@ -3,8 +3,8 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-amber.svg)](./LICENSE)
 [![npm version](https://img.shields.io/npm/v/@kruschdev/pascal-mep-kernel?color=cb3837)](https://www.npmjs.com/package/@kruschdev/pascal-mep-kernel)
 [![Zero Dependencies](https://img.shields.io/badge/Dependencies-0-10b981.svg)](./package.json)
-[![Kernel Tests](https://img.shields.io/badge/Tests-169%2F169_Passing-22c55e.svg)](./src/__tests__)
-[![Full Suite](https://img.shields.io/badge/Full_Suite-658%2F658_Passing-22c55e.svg)](#6-plugin-pascal-mep-surfaces--catalog-ecosystem)
+[![Kernel Tests](https://img.shields.io/badge/Tests-224%2F224_Passing-22c55e.svg)](./src/__tests__)
+[![Full Suite](https://img.shields.io/badge/Full_Suite-713%2F713_Passing-22c55e.svg)](#6-plugin-pascal-mep-surfaces--catalog-ecosystem)
 [![Purity Gate](https://img.shields.io/badge/Purity_Gate-5%2F5_Framework--Free-38bdf8.svg)](./scripts/check-purity.ts)
 
 A zero-dependency, framework-free TypeScript spatial anatomy, legal-cavity routing, and declarative code constraint kernel shared across my [Pascal Editor](https://github.com/pascalorg/editor) Structural, MEP, and Architectural Surfaces plugins.
@@ -27,7 +27,7 @@ All six MIT-licensed external plugins coordinate in real-world jobsite priority 
 
 | Priority | Plugin | Standards | Unit Tests | Role in Ecosystem |
 |---|---|---|---|---|
-| **Core** | [`@kruschdev/pascal-mep-kernel`](https://github.com/kruschdev/pascal-mep-kernel) | 3-Layer Engine | `169 / 169` | Spatial anatomy, legal-cavity router, declarative rule evaluator |
+| **Core** | [`@kruschdev/pascal-mep-kernel`](https://github.com/kruschdev/pascal-mep-kernel) | 3-Layer Engine | `224 / 224` | Spatial anatomy, legal-cavity router, declarative rule evaluator |
 | **#1** | [`@kruschdev/pascal-plugin-structural`](https://github.com/kruschdev/pascal-plugin-structural) | IRC / AWC NDS / AISC | `104 / 104` | Framing skeleton, engineered beams/columns, connectors, fire blocking |
 | **#2** | [`@kruschdev/pascal-plugin-plumbing`](https://github.com/kruschdev/pascal-plugin-plumbing) | IPC / UPC / IFGC | `79 / 79` | Gravity-sloped DWV, dry vents, PEX manifolds, fuel gas, dryer vents |
 | **#3** | [`@kruschdev/pascal-plugin-hvac`](https://github.com/kruschdev/pascal-plugin-hvac) | IMC / Manual J-D-S / IECC | `95 / 95` | Dual-wing split/mini-split HVAC, trunks, ERV, exhausts, condensate |
@@ -61,7 +61,7 @@ npm install @kruschdev/pascal-mep-kernel
 bun add @kruschdev/pascal-mep-kernel
 ```
 
-The published npm tarball (`77 KB`) ships precompiled pure ESM + `.d.ts` with zero runtime dependencies and zero React/JSX, so Next.js, Turbopack, Vite, Bun, and Node hosts can consume it directly without extra `transpilePackages` configuration.
+The published npm tarball (`88 KB`) ships precompiled pure ESM + `.d.ts` with zero runtime dependencies and zero React/JSX, so Next.js, Turbopack, Vite, Bun, and Node hosts can consume it directly without extra `transpilePackages` configuration.
 
 | Subpath | Purpose | Runtime Constraints |
 |---|---|---|
@@ -73,7 +73,7 @@ The published npm tarball (`77 KB`) ships precompiled pure ESM + `.d.ts` with ze
 
 ## Corpus and Suite Verification
 
-- **Unit Tests**: `169 / 169` kernel tests (`135,888` assertions) and `658 / 658` tests across the full 7-repo stack (`158,984` assertions, `0` failures).
+- **Unit Tests**: `224 / 224` kernel tests (`150,651` assertions across `17` test files) and `713 / 713` tests across the full 7-repo stack (`173,747` assertions, `0` failures).
 - **Boundary Purity**: `5 / 5` kernel subpaths verified 100% framework-free and zero-dependency (`34 / 34` entry boundary gates across the full stack).
 - **Real-World Corpus**: Audited across `246` real public Pascal buildings (`145 / 246` completely `0/0/0/0` clean across all four trades, `PLB 245/246`, `HVC 222/246`, `ELC 198/246`, `STR 167/246`, `0` crashes, `0` NaN geometry outputs).
 
