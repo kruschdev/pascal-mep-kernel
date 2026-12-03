@@ -1,6 +1,6 @@
 {
   "name": "@kruschdev/pascal-mep-kernel",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Shared zero-dependency 3-layer spatial anatomy, legal-cavity MEP routing graph, and single-source declarative code constraint engine for Pascal Editor plugins.",
   "author": "Kevin Ruschman <kruschdev@users.noreply.github.com>",
   "license": "MIT",
