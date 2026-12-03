@@ -229,6 +229,13 @@ function sameBuildingId(bA: string | null, bB: string | null): boolean {
   return true
 }
 
+function getOwnNode(
+  nodes: Readonly<Record<string, SceneNodeLike>>,
+  id: string | null | undefined,
+): SceneNodeLike | undefined {
+  return typeof id === 'string' && id.length > 0 && Object.hasOwn(nodes, id) ? nodes[id] : undefined
+}
+
 function buildRoofAdoptionContext(
   nodes: Readonly<Record<string, SceneNodeLike>>,
   includeHidden = false,
@@ -252,13 +259,26 @@ function buildRoofAdoptionContext(
       if (!lid) continue
       walledLevelIds.add(lid)
       if (!Array.isArray(n.start) || !Array.isArray(n.end)) continue
-      const sx = Number(n.start[0])
-      const sz = Number(n.start[1])
-      const ex = Number(n.end[0])
-      const ez = Number(n.end[1])
-      if (!Number.isFinite(sx) || !Number.isFinite(sz) || !Number.isFinite(ex) || !Number.isFinite(ez)) {
+      const rawSx = n.start[0]
+      const rawSz = n.start[1]
+      const rawEx = n.end[0]
+      const rawEz = n.end[1]
+      if (
+        typeof rawSx !== 'number' ||
+        !Number.isFinite(rawSx) ||
+        typeof rawSz !== 'number' ||
+        !Number.isFinite(rawSz) ||
+        typeof rawEx !== 'number' ||
+        !Number.isFinite(rawEx) ||
+        typeof rawEz !== 'number' ||
+        !Number.isFinite(rawEz)
+      ) {
         continue
       }
+      const sx = rawSx
+      const sz = rawSz
+      const ex = rawEx
+      const ez = rawEz
       let list = wallsByLevelId.get(lid)
       if (!list) {
         list = []
@@ -272,7 +292,7 @@ function buildRoofAdoptionContext(
   for (const lvl of levels) {
     let bId: string | null = null
     if (typeof lvl.parentId === 'string' && lvl.parentId.length > 0) {
-      const p = nodes[lvl.parentId]
+      const p = getOwnNode(nodes, lvl.parentId)
       if (p?.type === 'building') {
         bId = p.id
       }
@@ -300,7 +320,7 @@ function resolveBuildingForLevelFromContext(
     return ctx.buildingByLevelId.get(level.id) ?? null
   }
   if (typeof level.parentId === 'string' && level.parentId.length > 0) {
-    const p = nodes[level.parentId]
+    const p = getOwnNode(nodes, level.parentId)
     if (p?.type === 'building') return p.id
     return level.parentId
   }
@@ -313,7 +333,7 @@ function shouldAdoptWallLessRoofLevelWithContext(
   targetLevelId: string,
   roofLevel: SceneNodeLike,
 ): boolean {
-  const targetLevel = nodes[targetLevelId]
+  const targetLevel = getOwnNode(nodes, targetLevelId)
   if (!targetLevel) return false
   const targetBuilding = resolveBuildingForLevelFromContext(nodes, ctx, targetLevel)
   const roofBuilding = resolveBuildingForLevelFromContext(nodes, ctx, roofLevel)
@@ -347,8 +367,18 @@ function shouldAdoptRoofSegmentOntoLevelWithContext(
   halfX: number,
   halfZ: number,
 ): boolean {
-  const targetLevel = nodes[targetLevelId]
+  const targetLevel = getOwnNode(nodes, targetLevelId)
   if (!targetLevel) return false
+  if (
+    !Number.isFinite(segCenterX) ||
+    !Number.isFinite(segCenterZ) ||
+    !Number.isFinite(halfX) ||
+    !Number.isFinite(halfZ)
+  ) {
+    return shouldAdoptWallLessRoofLevelWithContext(nodes, ctx, targetLevelId, roofLevel)
+  }
+  const safeHalfX = Math.max(0, halfX)
+  const safeHalfZ = Math.max(0, halfZ)
   const targetBuilding = resolveBuildingForLevelFromContext(nodes, ctx, targetLevel)
   const roofBuilding = resolveBuildingForLevelFromContext(nodes, ctx, roofLevel)
   if (!sameBuildingId(targetBuilding, roofBuilding)) return false
@@ -368,10 +398,10 @@ function shouldAdoptRoofSegmentOntoLevelWithContext(
   const belowRoof = siblingWalledLevels.filter((l) => compareLevelsVertically(l, roofLevel) <= 0)
   const candidates = belowRoof.length > 0 ? belowRoof : siblingWalledLevels
 
-  const minX = segCenterX - halfX - ADOPTION_WALL_PAD_M
-  const maxX = segCenterX + halfX + ADOPTION_WALL_PAD_M
-  const minZ = segCenterZ - halfZ - ADOPTION_WALL_PAD_M
-  const maxZ = segCenterZ + halfZ + ADOPTION_WALL_PAD_M
+  const minX = segCenterX - safeHalfX - ADOPTION_WALL_PAD_M
+  const maxX = segCenterX + safeHalfX + ADOPTION_WALL_PAD_M
+  const minZ = segCenterZ - safeHalfZ - ADOPTION_WALL_PAD_M
+  const maxZ = segCenterZ + safeHalfZ + ADOPTION_WALL_PAD_M
 
   const overlapping = candidates.filter((lvl) => {
     const levelWalls = ctx.wallsByLevelId.get(lvl.id)
@@ -494,7 +524,8 @@ export function evaluateRoofSegmentSurfaceY(
   }
 
   if (seg.roofType === 'shed') {
-    const d = clampOverhangToEave ? Math.max(0, halfRun - lz) : halfRun - lz
+    const dRaw = halfRun - lz
+    const d = clampOverhangToEave ? Math.min(seg.effDepth, Math.max(0, dRaw)) : dRaw
     return seg.eaveY + d * effSlopeTan
   }
 
@@ -554,7 +585,7 @@ export function extractCanonicalRoofSegments(
     while (curParentId) {
       if (visited.has(curParentId)) break
       visited.add(curParentId)
-      const parent = nodes[curParentId]
+      const parent = getOwnNode(nodes, curParentId)
       if (!parent) {
         danglingLevelId = curParentId
         break
@@ -651,7 +682,17 @@ export function extractCanonicalRoofSegments(
     // `levelBaseY + segWallH` (top of the lower story's walls), never double-adding `wallHeightM`.
     // Roofs adopted from a wall-less upper roof story have `py` relative to that upper story's
     // floor (= top of `levelId`'s walls), so `py > 0.05` adds to `levelBaseY + safeWallHeightM`.
-    const isDirectUpperWingRoof = !adoptedFromWallLessLevel && !isLowestOrGround && py <= 0.05
+    const effectiveLevelId = levelId ?? enclosingLevelNode?.id ?? danglingLevelId ?? null
+    const segIsLowestOrGround =
+      effectiveLevelId === null
+        ? true
+        : effectiveLevelId === levelId
+          ? isLowestOrGround
+          : isGroundOrLowestWalledLevel(nodes, effectiveLevelId, {
+              excludeBasements: true,
+              includeHiddenWalls: includeHidden,
+            })
+    const isDirectUpperWingRoof = !adoptedFromWallLessLevel && !segIsLowestOrGround && py <= 0.05
     const eaveY = adoptedFromWallLessLevel
       ? levelBaseY + safeWallHeightM + (py > 0.05 ? py : 0) + segWallH
       : py > 0.05
@@ -719,11 +760,26 @@ function computeLevelWallBounds2D(
     if (!includeHidden && n.visible === false) continue
     if (levelId && !belongsToLevel(nodes, n, levelId)) continue
     if (!Array.isArray(n.start) || !Array.isArray(n.end)) continue
-    const sx = Number(n.start[0])
-    const sz = Number(n.start[1])
-    const ex = Number(n.end[0])
-    const ez = Number(n.end[1])
-    if (!Number.isFinite(sx) || !Number.isFinite(sz) || !Number.isFinite(ex) || !Number.isFinite(ez)) continue
+    const rawSx = n.start[0]
+    const rawSz = n.start[1]
+    const rawEx = n.end[0]
+    const rawEz = n.end[1]
+    if (
+      typeof rawSx !== 'number' ||
+      !Number.isFinite(rawSx) ||
+      typeof rawSz !== 'number' ||
+      !Number.isFinite(rawSz) ||
+      typeof rawEx !== 'number' ||
+      !Number.isFinite(rawEx) ||
+      typeof rawEz !== 'number' ||
+      !Number.isFinite(rawEz)
+    ) {
+      continue
+    }
+    const sx = rawSx
+    const sz = rawSz
+    const ex = rawEx
+    const ez = rawEz
     if (sx < minX) minX = sx
     if (sx > maxX) maxX = sx
     if (ex < minX) minX = ex
@@ -821,7 +877,11 @@ export function compileLevelRoofShell(
     : 0
   const syntheticSlope = fallbackPitchRiseOver12 / 12
   const allowSyntheticGable =
-    hasRoofAbove && isHighestWalled && !isFlatRoof && syntheticSlope > 1e-4 && fallbackBounds !== null
+    hasRoofAbove &&
+    isHighestWalled &&
+    !isFlatRoof &&
+    syntheticSlope > 1e-4 &&
+    fallbackBounds !== null
 
   const syntheticGableY = (x: number, z: number): number => {
     if (!allowSyntheticGable || !fallbackBounds || !Number.isFinite(x) || !Number.isFinite(z)) return baseEaveY
@@ -866,7 +926,10 @@ export function compileLevelRoofShell(
     if (!Number.isFinite(x) || !Number.isFinite(z)) return baseEaveY
     const explicitY = roofSurfaceY(x, z)
     if (explicitY !== null) return explicitY
-    if (allowSyntheticGable) return syntheticGableY(x, z)
+    if (allowSyntheticGable) {
+      const synthY = syntheticGableY(x, z)
+      return segments.length > 0 ? Math.min(maxRidgeY, synthY) : synthY
+    }
     return baseEaveY
   }
 
@@ -886,11 +949,12 @@ export function compileLevelRoofShell(
     if (x1 - x0 < 1e-4 && z1 - z0 < 1e-4) {
       return roofEnvelopeY(x0, z0)
     }
-    const xm = (x0 + x1) * 0.5
-    const zm = (z0 + z1) * 0.5
+    const gridDivs = segments.length > 0 ? 4 : 2
     let minY = Number.POSITIVE_INFINITY
-    for (const sx of [x0, xm, x1]) {
-      for (const sz of [z0, zm, z1]) {
+    for (let ix = 0; ix <= gridDivs; ix++) {
+      const sx = x0 + ((x1 - x0) * ix) / gridDivs
+      for (let iz = 0; iz <= gridDivs; iz++) {
+        const sz = z0 + ((z1 - z0) * iz) / gridDivs
         const ry = roofEnvelopeY(sx, sz)
         if (ry < minY) minY = ry
       }
@@ -920,7 +984,7 @@ export function compileLevelRoofShell(
       if (!Number.isFinite(segLen)) return false
       const rawSteps = segLen / PATH_SAMPLE_STEP_M
       if (!Number.isFinite(rawSteps)) return false
-      const steps = Math.max(1, Math.min(1024, Math.ceil(rawSteps)))
+      const steps = Math.max(2, Math.min(1024, Math.ceil(rawSteps)))
       for (let s = 0; s <= steps; s++) {
         const t = s / steps
         const px = a[0] + (b[0] - a[0]) * t

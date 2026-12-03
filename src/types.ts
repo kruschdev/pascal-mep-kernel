@@ -240,13 +240,20 @@ export function createOrientedPrismY(params: {
   yMin: number
   yMax: number
 }): OrientedPrismY {
-  const { centerX, centerZ } = params
-  const lxMin = Math.min(params.lxMin, params.lxMax)
-  const lxMax = Math.max(params.lxMin, params.lxMax)
-  const lzMin = Math.min(params.lzMin, params.lzMax)
-  const lzMax = Math.max(params.lzMin, params.lzMax)
-  const yMin = Math.min(params.yMin, params.yMax)
-  const yMax = Math.max(params.yMin, params.yMax)
+  const centerX = Number.isFinite(params.centerX) ? params.centerX : 0
+  const centerZ = Number.isFinite(params.centerZ) ? params.centerZ : 0
+  const rawLxMin = Number.isFinite(params.lxMin) ? params.lxMin : 0
+  const rawLxMax = Number.isFinite(params.lxMax) ? params.lxMax : 0
+  const rawLzMin = Number.isFinite(params.lzMin) ? params.lzMin : 0
+  const rawLzMax = Number.isFinite(params.lzMax) ? params.lzMax : 0
+  const rawYMin = Number.isFinite(params.yMin) ? params.yMin : 0
+  const rawYMax = Number.isFinite(params.yMax) ? params.yMax : 0
+  const lxMin = Math.min(rawLxMin, rawLxMax)
+  const lxMax = Math.max(rawLxMin, rawLxMax)
+  const lzMin = Math.min(rawLzMin, rawLzMax)
+  const lzMax = Math.max(rawLzMin, rawLzMax)
+  const yMin = Math.min(rawYMin, rawYMax)
+  const yMax = Math.max(rawYMin, rawYMax)
   const rawCos = Number.isFinite(params.cos) ? params.cos : 1
   const rawSin = Number.isFinite(params.sin) ? params.sin : 0
   const rotLen = Math.hypot(rawCos, rawSin)

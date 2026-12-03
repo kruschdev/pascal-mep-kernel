@@ -183,7 +183,9 @@ export function resolveMepRunExtents(run: SceneNodeLike): MepRunExtents {
     const rawSize = run.nominalSize ?? run.diameter
     const key = normalizeNominalInchKey(rawSize)
     if (key) {
-      const exact = PLUMBING_PIPE_HALF_OD_M[key]
+      const exact = Object.hasOwn(PLUMBING_PIPE_HALF_OD_M, key)
+        ? PLUMBING_PIPE_HALF_OD_M[key]
+        : undefined
       if (exact !== undefined) {
         return { halfXZ: exact, halfY: exact }
       }
@@ -204,7 +206,9 @@ export function resolveMepRunExtents(run: SceneNodeLike): MepRunExtents {
     const rawSize = run.tradeSize ?? run.nominalSize ?? run.diameter
     const key = normalizeNominalInchKey(rawSize)
     if (key) {
-      const exact = ELECTRICAL_CONDUIT_HALF_OD_M[key]
+      const exact = Object.hasOwn(ELECTRICAL_CONDUIT_HALF_OD_M, key)
+        ? ELECTRICAL_CONDUIT_HALF_OD_M[key]
+        : undefined
       if (exact !== undefined) {
         return { halfXZ: exact, halfY: exact }
       }
@@ -418,23 +422,31 @@ export function extractBeamPrism(node: SceneNodeLike, levelH = 2.7): OrientedPri
   const dyOff = posOffset ? posOffset[1] : 0
   const dzOff = posOffset ? posOffset[2] : 0
 
-  const start3D =
-    node.start.length >= 3 &&
-    typeof node.start[2] === 'number' &&
-    Number.isFinite(node.start[2])
-  const end3D =
-    node.end.length >= 3 &&
-    typeof node.end[2] === 'number' &&
-    Number.isFinite(node.end[2])
+  const isStart3D = node.start.length >= 3 && node.start[2] !== undefined
+  const isEnd3D = node.end.length >= 3 && node.end[2] !== undefined
 
-  const sx = Number(node.start[0]) + dxOff
-  const sz = Number(start3D ? node.start[2] : node.start[1]) + dzOff
-  const ex = Number(node.end[0]) + dxOff
-  const ez = Number(end3D ? node.end[2] : node.end[1]) + dzOff
+  const rawSx = node.start[0]
+  const rawSz = isStart3D ? node.start[2] : node.start[1]
+  const rawEx = node.end[0]
+  const rawEz = isEnd3D ? node.end[2] : node.end[1]
 
-  if (!Number.isFinite(sx) || !Number.isFinite(sz) || !Number.isFinite(ex) || !Number.isFinite(ez)) {
+  if (
+    typeof rawSx !== 'number' ||
+    !Number.isFinite(rawSx) ||
+    typeof rawSz !== 'number' ||
+    !Number.isFinite(rawSz) ||
+    typeof rawEx !== 'number' ||
+    !Number.isFinite(rawEx) ||
+    typeof rawEz !== 'number' ||
+    !Number.isFinite(rawEz)
+  ) {
     return null
   }
+
+  const sx = rawSx + dxOff
+  const sz = rawSz + dzOff
+  const ex = rawEx + dxOff
+  const ez = rawEz + dzOff
 
   const bdx = ex - sx
   const bdz = ez - sz
@@ -460,14 +472,14 @@ export function extractBeamPrism(node: SceneNodeLike, levelH = 2.7): OrientedPri
 
   let yMin: number
   let yMax: number
-  const sy =
-    start3D && typeof node.start[1] === 'number' && Number.isFinite(node.start[1])
-      ? node.start[1] + dyOff
-      : null
-  const ey =
-    end3D && typeof node.end[1] === 'number' && Number.isFinite(node.end[1])
-      ? node.end[1] + dyOff
-      : null
+  if (isStart3D && (typeof node.start[1] !== 'number' || !Number.isFinite(node.start[1]))) {
+    return null
+  }
+  if (isEnd3D && (typeof node.end[1] !== 'number' || !Number.isFinite(node.end[1]))) {
+    return null
+  }
+  const sy = isStart3D ? (node.start[1] as number) + dyOff : null
+  const ey = isEnd3D ? (node.end[1] as number) + dyOff : null
   if (typeof node.elevationY === 'number' && Number.isFinite(node.elevationY)) {
     const y = node.elevationY + dyOff
     yMin = y - depthM / 2
@@ -869,11 +881,14 @@ export function getElectricalDedicatedSpacePrisms(
   const d = positiveFinite(node.depth) ?? (isTransformer ? 0.64 : 0.16)
   const rotY = extractNodeYawRad(node.rotation)
 
+  const panelHalfH = positiveFinite(node.height) !== null ? positiveFinite(node.height)! / 2 : 0.46
+  const bottomY = isTransformer ? y : y - panelHalfH
   const topY = isTransformer
     ? y + (positiveFinite(node.height) ?? 0.95)
-    : y + (positiveFinite(node.height) !== null ? positiveFinite(node.height)! / 2 : 0.46)
+    : y + panelHalfH
+  const floorY = Math.min(0, bottomY)
 
-  // NEC 110.26(E)(1)(a): footprint (+3 cm framing tolerance) from floor (y = 0) to 6 ft (1.83 m) above equipment or structural ceiling
+  // NEC 110.26(E)(1)(a): footprint (+3 cm framing tolerance) from floor (y = 0, or sub-grade bottomY) to 6 ft (1.83 m) above equipment or structural ceiling
   const dedicated = createThreeYawPrism({
     centerX: x,
     centerZ: z,
@@ -882,7 +897,7 @@ export function getElectricalDedicatedSpacePrisms(
     lxMax: w / 2 + 0.03,
     lzMin: -(d / 2 + 0.03),
     lzMax: d / 2 + 0.03,
-    yMin: 0,
+    yMin: floorY,
     yMax: Math.max(safeLevelH + 0.6, topY + 1.83),
   })
 
@@ -898,8 +913,8 @@ export function getElectricalDedicatedSpacePrisms(
       lxMax: wsHalfW,
       lzMin: d / 2,
       lzMax: d / 2 + wsDepth,
-      yMin: 0,
-      yMax: Math.max(1.981, topY),
+      yMin: floorY,
+      yMax: Math.max(floorY + 1.981, topY),
     })
     return { dedicated, workingSpace }
   }
@@ -1377,9 +1392,10 @@ export type SegmentClashParams = {
 
 export type DetectPathClashesParams = SegmentClashParams & {
   /**
-   * When `true`, emit at most one `PathClashRecord` per obstacle `nodeId` across the whole path.
-   * When `false` (default), deduplicate per `(nodeId, segmentIndex)` so every clashing path
-   * segment is reported once per obstacle node.
+   * When `true`, emit at most one `PathClashRecord` per `(nodeId, kind)` across the whole path
+   * (so e.g. NEC 110.26(E) dedicated space and NEC 110.26(A) working space on the same panel do
+   * not mask each other). When `false` (default), deduplicate per `(nodeId, kind, segmentIndex)`
+   * so every clashing path segment is reported once per obstacle zone.
    */
   readonly deduplicateByNode?: boolean
 }
@@ -1462,7 +1478,7 @@ export class TradeOccupancyGrid {
       reservationId = `${params.id}#${this._seq++}`
     }
     const clearanceM = clampNonNegative(params.clearanceM, DEFAULT_CLEARANCE_M)
-    const nodeId = params.nodeId ?? params.id
+    const nodeId = params.nodeId ?? reservationId
 
     this._activeIds.add(reservationId)
     this._obstacles.push({
@@ -1533,7 +1549,7 @@ export class TradeOccupancyGrid {
       // Fast O(1) AABB broadphase reject (inflated by sqrt(2) in XZ for rotated OBB worst-case)
       const broadXZ = obs.prism ? padXZ * 1.414214 + 1e-5 : padXZ + 1e-5
       const broadY = padY + 1e-5
-      const ob = obs.aabb
+      const ob = obs.prism ? obs.prism.aabb : obs.aabb
       if (
         segMaxX < ob.minX - broadXZ ||
         segMinX > ob.maxX + broadXZ ||

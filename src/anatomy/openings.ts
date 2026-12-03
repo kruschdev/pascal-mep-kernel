@@ -114,6 +114,30 @@ export type ExtractCanonicalWallsOptions = {
 const ITEM_DOOR_RE = /(?:^|[^a-z0-9])doors?(?:$|[^a-z0-9])|garage[-_\s]?doors?|sliding[-_\s]?doors?|patio[-_\s]?doors?/
 const ITEM_WINDOW_RE = /(?:^|[^a-z0-9])windows?(?:$|[^a-z0-9])/
 
+const GENERIC_OPENING_ITEM_CATS = new Set([
+  '',
+  'opening',
+  'openings',
+  'architectural',
+  'architecture',
+  'building',
+  'construction',
+  'structure',
+  'wall',
+  'millwork',
+  'glazing',
+  'fenestration',
+  'exterior',
+  'interior',
+])
+
+function getOwnNode(
+  nodes: Readonly<Record<string, SceneNodeLike>>,
+  id: string | null | undefined,
+): SceneNodeLike | undefined {
+  return typeof id === 'string' && id.length > 0 && Object.hasOwn(nodes, id) ? nodes[id] : undefined
+}
+
 /**
  * Classify a Pascal scene node as `'door'`, `'window'`, or `null`.
  * Handles both native `door`/`window` nodes and wall-attached `type === 'item'` openings
@@ -137,6 +161,7 @@ export function classifyOpeningKind(
     const cat = rawCat.toLowerCase().trim()
     if (cat === 'door' || cat === 'doors') return 'door'
     if (cat === 'window' || cat === 'windows') return 'window'
+    if (!GENERIC_OPENING_ITEM_CATS.has(cat)) return null
     const text = `${String(node.name ?? '')} ${String(asset?.id ?? '')} ${String(asset?.name ?? '')}`.toLowerCase()
     if (ITEM_DOOR_RE.test(text)) return 'door'
     if (ITEM_WINDOW_RE.test(text)) return 'window'
@@ -163,10 +188,26 @@ function extractCanonicalWallOpeningsFromCandidates(
   opts: ExtractWallOpeningsOptions = {},
 ): CanonicalWallOpening[] {
   if (!Array.isArray(wall.start) || !Array.isArray(wall.end)) return []
-  const sx = Number(wall.start[0])
-  const sz = Number(wall.start[1])
-  const ex = Number(wall.end[0])
-  const ez = Number(wall.end[1])
+  const rawSx = wall.start[0]
+  const rawSz = wall.start[1]
+  const rawEx = wall.end[0]
+  const rawEz = wall.end[1]
+  if (
+    typeof rawSx !== 'number' ||
+    !Number.isFinite(rawSx) ||
+    typeof rawSz !== 'number' ||
+    !Number.isFinite(rawSz) ||
+    typeof rawEx !== 'number' ||
+    !Number.isFinite(rawEx) ||
+    typeof rawEz !== 'number' ||
+    !Number.isFinite(rawEz)
+  ) {
+    return []
+  }
+  const sx = rawSx
+  const sz = rawSz
+  const ex = rawEx
+  const ez = rawEz
   const wallLenM = Math.hypot(ex - sx, ez - sz)
   if (!Number.isFinite(wallLenM) || wallLenM < 0.05) return []
 
@@ -174,7 +215,7 @@ function extractCanonicalWallOpeningsFromCandidates(
   const uz = (ez - sz) / wallLenM
 
   const canonical = isCanonicalWallLike(wall)
-  const rawWallNode = nodes[wall.id]
+  const rawWallNode = getOwnNode(nodes, wall.id)
 
   const wallHeightM =
     typeof opts.wallHeightM === 'number' && Number.isFinite(opts.wallHeightM) && opts.wallHeightM > 0
@@ -232,13 +273,20 @@ function extractCanonicalWallOpeningsFromCandidates(
     const assetOffset = Array.isArray(asset?.offset) ? asset.offset : undefined
 
     let rawUCenter = wallLenM / 2
-    const isWallChild = o.parentId === wall.id || childIds.has(o.id)
+    const hasExplicitOtherParent =
+      typeof o.parentId === 'string' && o.parentId.length > 0 && o.parentId !== wall.id
+    const isTransformChild =
+      o.parentId === wall.id || (!hasExplicitOtherParent && childIds.has(o.id))
     const localPerpLimit = Math.max(0.45, thicknessM / 2 + 0.25)
     if (pos && typeof pos[0] === 'number' && Number.isFinite(pos[0])) {
       const px = pos[0]
       const pz = typeof pos[2] === 'number' && Number.isFinite(pos[2]) ? pos[2] : 0
+      const worldU = (px - sx) * ux + (pz - sz) * uz
+      const worldPerp = Math.abs(-(px - sx) * uz + (pz - sz) * ux)
+      const fitsLocal = Math.abs(pz) < localPerpLimit && px >= -0.25 && px <= wallLenM + 0.25
+      const fitsWorld = worldPerp < localPerpLimit && worldU >= -0.25 && worldU <= wallLenM + 0.25
       // Handle both wall-local X offset (Pascal default for wall children) and world XZ coordinates
-      if (isWallChild && Math.abs(pz) < localPerpLimit && px >= -0.25 && px <= wallLenM + 0.25) {
+      if (isTransformChild && (fitsLocal || !fitsWorld)) {
         rawUCenter = px
         if (o.type === 'item' && assetOffset) {
           const ox = typeof assetOffset[0] === 'number' && Number.isFinite(assetOffset[0]) ? assetOffset[0] : 0
@@ -246,7 +294,7 @@ function extractCanonicalWallOpeningsFromCandidates(
           rawUCenter += ox * Math.cos(itemRotY) + oz * Math.sin(itemRotY)
         }
       } else {
-        rawUCenter = (px - sx) * ux + (pz - sz) * uz
+        rawUCenter = worldU
       }
     } else if (typeof o.offset === 'number' && Number.isFinite(o.offset)) {
       rawUCenter = o.offset
@@ -359,7 +407,7 @@ export function extractCanonicalWallOpenings(
   if (!Array.isArray(wall.start) || !Array.isArray(wall.end)) return []
 
   const canonical = isCanonicalWallLike(wall)
-  const rawWallNode = nodes[wall.id]
+  const rawWallNode = getOwnNode(nodes, wall.id)
 
   const childIds = new Set<string>()
   if (!canonical && Array.isArray(wall.children)) {
@@ -452,13 +500,26 @@ export function extractCanonicalWalls(
   for (const n of wallNodes) {
     if (!Array.isArray(n.start) || !Array.isArray(n.end)) continue
 
-    const sx = Number(n.start[0])
-    const sz = Number(n.start[1])
-    const ex = Number(n.end[0])
-    const ez = Number(n.end[1])
-    if (!Number.isFinite(sx) || !Number.isFinite(sz) || !Number.isFinite(ex) || !Number.isFinite(ez)) {
+    const rawSx = n.start[0]
+    const rawSz = n.start[1]
+    const rawEx = n.end[0]
+    const rawEz = n.end[1]
+    if (
+      typeof rawSx !== 'number' ||
+      !Number.isFinite(rawSx) ||
+      typeof rawSz !== 'number' ||
+      !Number.isFinite(rawSz) ||
+      typeof rawEx !== 'number' ||
+      !Number.isFinite(rawEx) ||
+      typeof rawEz !== 'number' ||
+      !Number.isFinite(rawEz)
+    ) {
       continue
     }
+    const sx = rawSx
+    const sz = rawSz
+    const ex = rawEx
+    const ez = rawEz
 
     const lengthM = Math.hypot(ex - sx, ez - sz)
     if (!Number.isFinite(lengthM) || lengthM < minLengthM) continue
@@ -513,7 +574,7 @@ export function extractCanonicalWalls(
       }
       for (const cid of childIds) {
         if (cid === n.id || seenIds.has(cid)) continue
-        const child = nodes[cid]
+        const child = getOwnNode(nodes, cid)
         if (child) {
           seenIds.add(cid)
           candidates.push(child)

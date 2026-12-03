@@ -111,7 +111,7 @@ function makeViolation(
 }
 
 function candidateFiniteY(candidate: PlacementCandidate): number | null {
-  const y = candidate.pos[1]
+  const y = Array.isArray(candidate.pos) ? candidate.pos[1] : undefined
   return typeof y === 'number' && Number.isFinite(y) ? y : null
 }
 
@@ -186,7 +186,7 @@ function evaluateProhibitedZone(
               rule,
               candidate,
               y === null
-                ? `${candidate.kind} has non-finite elevation (${String(candidate.pos[1])}) and fails ceiling limit ${round3(maxAllowedY)}m (${rule.codeRef}).`
+                ? `${candidate.kind} has non-finite elevation (${String(candidate.pos?.[1])}) and fails ceiling limit ${round3(maxAllowedY)}m (${rule.codeRef}).`
                 : `${candidate.kind} elevation ${round3(y)}m exceeds ceiling limit ${round3(maxAllowedY)}m (${rule.codeRef}).`,
             ),
           )
@@ -231,9 +231,11 @@ function evaluateFixtureKeepout(
   if (y !== null) {
     if (params.verticalBandM) {
       const [bandLow, bandHigh] = params.verticalBandM
-      const effLow = resolveThreshold(bandLow, rule.placementMarginM, 'max', mode)
-      const effHigh = resolveThreshold(bandHigh, rule.placementMarginM, 'min', mode)
-      if (y < effLow || y > effHigh) return []
+      if (Number.isFinite(bandLow) && Number.isFinite(bandHigh)) {
+        const effLow = resolveThreshold(bandLow, rule.placementMarginM, 'max', mode)
+        const effHigh = resolveThreshold(bandHigh, rule.placementMarginM, 'min', mode)
+        if (y < effLow || y > effHigh) return []
+      }
     }
     if (params.minVerticalM !== undefined && Number.isFinite(params.minVerticalM)) {
       const effMinV = resolveThreshold(params.minVerticalM, rule.placementMarginM, 'max', mode)
@@ -303,11 +305,40 @@ function evaluateOpeningKeepout(
 
   const effTrim = resolveThreshold(params.trimClearanceM, rule.placementMarginM, 'min', mode)
 
-  // Horizontal proximity filter (if supplied by caller)
+  // Fail closed on non-finite opening geometry measurements (INV-MEP-08)
   if (
     candidate.openingHorizontalDistM !== undefined &&
-    Number.isFinite(candidate.openingHorizontalDistM)
+    !Number.isFinite(candidate.openingHorizontalDistM)
   ) {
+    return [
+      makeViolation(
+        rule,
+        candidate,
+        `${candidate.role ?? candidate.kind} has non-finite opening horizontal distance (${String(candidate.openingHorizontalDistM)}) (${rule.codeRef}).`,
+      ),
+    ]
+  }
+  if (candidate.openingSillYM !== undefined && !Number.isFinite(candidate.openingSillYM)) {
+    return [
+      makeViolation(
+        rule,
+        candidate,
+        `${candidate.role ?? candidate.kind} has non-finite opening sill elevation (${String(candidate.openingSillYM)}) (${rule.codeRef}).`,
+      ),
+    ]
+  }
+  if (candidate.openingHeadYM !== undefined && !Number.isFinite(candidate.openingHeadYM)) {
+    return [
+      makeViolation(
+        rule,
+        candidate,
+        `${candidate.role ?? candidate.kind} has non-finite opening head elevation (${String(candidate.openingHeadYM)}) (${rule.codeRef}).`,
+      ),
+    ]
+  }
+
+  // Horizontal proximity filter (if supplied by caller)
+  if (candidate.openingHorizontalDistM !== undefined) {
     const clearHorizontally =
       effTrim <= 0
         ? candidate.openingHorizontalDistM > 0
@@ -316,10 +347,8 @@ function evaluateOpeningKeepout(
   }
 
   const y = candidateFiniteY(candidate)
-  const hasSill =
-    candidate.openingSillYM !== undefined && Number.isFinite(candidate.openingSillYM)
-  const hasHead =
-    candidate.openingHeadYM !== undefined && Number.isFinite(candidate.openingHeadYM)
+  const hasSill = candidate.openingSillYM !== undefined
+  const hasHead = candidate.openingHeadYM !== undefined
 
   // 1. Floor-to-ceiling glazing rule (e.g., NEC 210.52(A)(2)(1))
   if (
@@ -333,10 +362,14 @@ function evaluateOpeningKeepout(
       'min',
       mode,
     )
+    const minGlazingY = Math.min(0, (candidate.openingSillYM as number) - effTrim)
     const maxHeadY = hasHead
       ? (candidate.openingHeadYM as number) + effTrim
       : Number.POSITIVE_INFINITY
-    if ((candidate.openingSillYM as number) <= effSillThreshold && (y === null || y <= maxHeadY)) {
+    if (
+      (candidate.openingSillYM as number) <= effSillThreshold &&
+      (y === null || (y >= minGlazingY && y <= maxHeadY))
+    ) {
       return [
         makeViolation(
           rule,
@@ -361,7 +394,7 @@ function evaluateOpeningKeepout(
           rule,
           candidate,
           y === null
-            ? `${candidate.role ?? candidate.kind} has non-finite elevation (${String(candidate.pos[1])}) and fails ${candidate.openingKind} keepout [${hasSill ? round3(lowY) : '-inf'}m, ${hasHead ? round3(highY) : '+inf'}m] (${rule.codeRef}).`
+            ? `${candidate.role ?? candidate.kind} has non-finite elevation (${String(candidate.pos?.[1])}) and fails ${candidate.openingKind} keepout [${hasSill ? round3(lowY) : '-inf'}m, ${hasHead ? round3(highY) : '+inf'}m] (${rule.codeRef}).`
             : `${candidate.role ?? candidate.kind} at y=${round3(y)}m intersects ${candidate.openingKind} opening/trim keepout [${hasSill ? round3(lowY) : '-inf'}m, ${hasHead ? round3(highY) : '+inf'}m] (${rule.codeRef}).`,
         ),
       ]
@@ -417,7 +450,7 @@ function evaluateElevationBand(
         makeViolation(
           rule,
           candidate,
-          `${candidate.kind} has non-finite elevation (${String(candidate.pos[1])}) and fails elevation-band check (${rule.codeRef}).`,
+          `${candidate.kind} has non-finite elevation (${String(candidate.pos?.[1])}) and fails elevation-band check (${rule.codeRef}).`,
         ),
       )
     }

@@ -47,7 +47,6 @@ import {
 } from '../types'
 import type {
   CavityBand,
-  CavityEdge,
   CavityRouteRequest,
   CavityRouteResult,
   CavityVertex,
@@ -86,8 +85,6 @@ const OPEN_CAVITY_BANDS: ReadonlySet<CavityBand> = new Set<CavityBand>([
   'overhead-plenum',
   'under-slab',
 ])
-
-let autoRunCounter = 1
 
 // ─── Binary Min-Heap Priority Queue ──────────────────────────────────────────
 
@@ -603,7 +600,7 @@ function evaluateSpliceBatch(
   const results: SpliceConnection[] = []
   const validMaxBend =
     typeof maxBendDegrees === 'number' && Number.isFinite(maxBendDegrees)
-      ? maxBendDegrees
+      ? Math.max(0, maxBendDegrees)
       : undefined
 
   for (const v of candidates) {
@@ -887,7 +884,7 @@ function runConstrainedAStar(params: {
   const preferWall = request.preferWallFollowing === true
   const maxBendDeg =
     typeof request.maxBendDegrees === 'number' && Number.isFinite(request.maxBendDegrees)
-      ? request.maxBendDegrees
+      ? Math.max(0, request.maxBendDegrees)
       : undefined
   const usePareto = maxBendDeg !== undefined
 
@@ -2288,7 +2285,7 @@ function finalizeRouteResult(params: {
   const bendViolation =
     typeof request.maxBendDegrees === 'number' &&
     Number.isFinite(request.maxBendDegrees) &&
-    bendDegrees > request.maxBendDegrees + 1e-2
+    bendDegrees > Math.max(0, request.maxBendDegrees) + 1e-2
 
   const minHorizY =
     typeof request.minHorizontalElevationM === 'number' &&
@@ -2372,8 +2369,10 @@ function finalizeRouteResult(params: {
     !physicsViolation
 
   let reservationId: string | undefined
-  if (request.reserveOnCommit === true && path.length >= 2) {
-    const runId = request.runId ?? `${request.trade}-run-${autoRunCounter++}`
+  if (ok && request.reserveOnCommit === true && path.length >= 2) {
+    const runId =
+      request.runId ??
+      `${request.trade}-run-${round4(sanitizedFrom[0])}_${round4(sanitizedFrom[1])}_${round4(sanitizedFrom[2])}-${round4(sanitizedTo[0])}_${round4(sanitizedTo[1])}_${round4(sanitizedTo[2])}`
     reservationId = occupancy.reserveRun({
       runId,
       trade: request.trade,

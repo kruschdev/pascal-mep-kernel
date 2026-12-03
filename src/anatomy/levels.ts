@@ -44,6 +44,13 @@ export type LowerWalledLevelsSummary = {
 /**
  * Walk `parentId` chain with cycle protection to find the enclosing `level` node ID.
  */
+function getOwnNode(
+  nodes: Readonly<Record<string, SceneNodeLike>>,
+  id: string | null | undefined,
+): SceneNodeLike | undefined {
+  return typeof id === 'string' && id.length > 0 && Object.hasOwn(nodes, id) ? nodes[id] : undefined
+}
+
 export function resolveNodeLevelId(
   nodes: Readonly<Record<string, SceneNodeLike>>,
   node: SceneNodeLike,
@@ -58,7 +65,7 @@ export function resolveNodeLevelId(
     const pid: string = cur.parentId
     if (visited.has(pid)) break
     visited.add(pid)
-    const parent: SceneNodeLike | undefined = nodes[pid]
+    const parent: SceneNodeLike | undefined = getOwnNode(nodes, pid)
     if (!parent) {
       return allowDangling ? pid : null
     }
@@ -87,7 +94,7 @@ export function belongsToLevel(
     const pid: string = cur.parentId
     if (visited.has(pid)) break
     visited.add(pid)
-    const parent: SceneNodeLike | undefined = nodes[pid]
+    const parent: SceneNodeLike | undefined = getOwnNode(nodes, pid)
     if (!parent) return pid === levelId
     if (parent.type === 'level') return parent.id === levelId
     cur = parent
@@ -108,7 +115,7 @@ export function resolveLevelBuildingId(
 ): string | null {
   if (!level) return null
   if (typeof level.parentId === 'string' && level.parentId.length > 0) {
-    const p = nodes[level.parentId]
+    const p = getOwnNode(nodes, level.parentId)
     if (p?.type === 'building') return p.id
   }
   for (const n of Object.values(nodes)) {
@@ -278,7 +285,7 @@ function buildLevelHierarchyIndex(
   for (const lvl of levels) {
     let bId: string | null = null
     if (typeof lvl.parentId === 'string' && lvl.parentId.length > 0) {
-      const p = nodes[lvl.parentId]
+      const p = getOwnNode(nodes, lvl.parentId)
       if (p?.type === 'building') {
         bId = p.id
       }
@@ -351,7 +358,7 @@ export function resolveWallHeightM(
     return wall.height
   }
   const lvlId = resolveNodeLevelId(nodes, wall)
-  const lvl = lvlId ? nodes[lvlId] : undefined
+  const lvl = getOwnNode(nodes, lvlId)
   if (lvl && typeof lvl.height === 'number' && Number.isFinite(lvl.height) && lvl.height > 1.5 && lvl.height <= 12) {
     return lvl.height
   }
@@ -397,7 +404,7 @@ export function resolveLevelHeightM(
   if (resolved <= 0) {
     let lh: number | undefined
     if (levelId) {
-      const raw = nodes[levelId]?.height
+      const raw = getOwnNode(nodes, levelId)?.height
       if (typeof raw === 'number' && Number.isFinite(raw) && raw > 1.5 && raw <= 12) {
         lh = raw
       }
@@ -441,7 +448,7 @@ export function getLowerWalledLevelIds(
   } = {},
 ): string[] {
   if (!levelId) return []
-  const cur = nodes[levelId]
+  const cur = getOwnNode(nodes, levelId)
   if (!cur || cur.type !== 'level') return []
 
   const excludeBasements = options.excludeBasements ?? false
@@ -479,7 +486,7 @@ export function resolveLowerWalledLevelsSummary(
   if (!levelId) {
     return { cumulativeBelowHeightM: 0, lowerLevelIds: [], groundLevelId: null }
   }
-  const cur = nodes[levelId]
+  const cur = getOwnNode(nodes, levelId)
   if (!cur || cur.type !== 'level') {
     return { cumulativeBelowHeightM: 0, lowerLevelIds: [], groundLevelId: null }
   }
@@ -533,7 +540,7 @@ export function isGroundOrLowestWalledLevel(
   options: { readonly excludeBasements?: boolean; readonly includeHiddenWalls?: boolean } = {},
 ): boolean {
   if (!levelId) return true
-  const cur = nodes[levelId]
+  const cur = getOwnNode(nodes, levelId)
   if (!cur || cur.type !== 'level') return true
   const lower = getLowerWalledLevelIds(nodes, levelId, {
     excludeBasements: options.excludeBasements ?? false,
@@ -551,7 +558,7 @@ export function isHighestWalledLevelInBuilding(
   options: { readonly includeHiddenWalls?: boolean } = {},
 ): boolean {
   if (!levelId) return true
-  const cur = nodes[levelId]
+  const cur = getOwnNode(nodes, levelId)
   if (!cur || cur.type !== 'level') return true
   const includeHiddenWalls = options.includeHiddenWalls ?? false
 
@@ -580,5 +587,5 @@ export function findImmediateLowerWalledLevel(
     includeHiddenWalls: options.includeHiddenWalls ?? false,
   })
   const last = lowerIds[lowerIds.length - 1]
-  return last ? (nodes[last] ?? null) : null
+  return last ? (getOwnNode(nodes, last) ?? null) : null
 }

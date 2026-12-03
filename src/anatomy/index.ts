@@ -229,6 +229,20 @@ export type BuildingAnatomy = {
 
 const anatomyCache = new WeakMap<Readonly<Record<string, SceneNodeLike>>, BuildingAnatomy>()
 
+const MAX_ANATOMY_SUBCACHE_ENTRIES = 128
+
+function normalizeLevelId(levelId: string | null | undefined): string | null {
+  return typeof levelId === 'string' && levelId.length > 0 ? levelId : null
+}
+
+function setBoundedCache<V>(cache: Map<string, V>, key: string, value: V): void {
+  if (!cache.has(key) && cache.size >= MAX_ANATOMY_SUBCACHE_ENTRIES) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+  cache.set(key, value)
+}
+
 function encodeLevelCacheKey(levelId: string | null): string {
   return levelId === null ? 'all:' : `lvl:${JSON.stringify(levelId)}`
 }
@@ -254,11 +268,12 @@ export function compileBuildingAnatomy(
   const footprintCache = new Map<string, LevelFootprintModel>()
 
   const getLevelHeightM = (levelId: string | null, opts?: ResolveLevelHeightOptions): number => {
-    const key = `${encodeLevelCacheKey(levelId)}|${opts?.minClampM ?? ''}|${opts?.defaultHeightM ?? ''}|${opts?.includeHiddenWalls ? 1 : 0}|${opts?.includeUnparentedWalls ? 1 : 0}`
+    const normLevelId = normalizeLevelId(levelId)
+    const key = `${encodeLevelCacheKey(normLevelId)}|${opts?.minClampM ?? ''}|${opts?.defaultHeightM ?? ''}|${opts?.includeHiddenWalls ? 1 : 0}|${opts?.includeUnparentedWalls ? 1 : 0}`
     let val = heightCache.get(key)
     if (val === undefined) {
-      val = resolveLevelHeightM(nodes, levelId, opts)
-      heightCache.set(key, val)
+      val = resolveLevelHeightM(nodes, normLevelId, opts)
+      setBoundedCache(heightCache, key, val)
     }
     return val
   }
@@ -267,15 +282,16 @@ export function compileBuildingAnatomy(
     levelId: string | null,
     opts?: ExtractCanonicalWallsOptions,
   ): readonly CanonicalWall[] => {
-    const key = `${encodeLevelCacheKey(levelId)}|${opts?.includeHidden ? 1 : 0}|${opts?.includeUnparented ? 1 : 0}|${opts?.minLengthM ?? ''}|${opts?.defaultWallHeightM ?? ''}`
+    const normLevelId = normalizeLevelId(levelId)
+    const key = `${encodeLevelCacheKey(normLevelId)}|${opts?.includeHidden ? 1 : 0}|${opts?.includeUnparented ? 1 : 0}|${opts?.minLengthM ?? ''}|${opts?.defaultWallHeightM ?? ''}`
     let val = wallCache.get(key)
     if (!val) {
-      const extracted = extractCanonicalWalls(nodes, levelId, opts)
+      const extracted = extractCanonicalWalls(nodes, normLevelId, opts)
       for (const wall of extracted) {
         Object.freeze(wall.openings)
       }
       val = Object.freeze(extracted)
-      wallCache.set(key, val)
+      setBoundedCache(wallCache, key, val)
     }
     return val
   }
@@ -284,15 +300,16 @@ export function compileBuildingAnatomy(
     levelId: string | null,
     opts?: { readonly includeHidden?: boolean; readonly includeUnparented?: boolean },
   ): readonly TaggedOpeningPrism[] => {
-    const key = `${encodeLevelCacheKey(levelId)}|${opts?.includeHidden ? 1 : 0}|${opts?.includeUnparented ? 1 : 0}`
+    const normLevelId = normalizeLevelId(levelId)
+    const key = `${encodeLevelCacheKey(normLevelId)}|${opts?.includeHidden ? 1 : 0}|${opts?.includeUnparented ? 1 : 0}`
     let val = prismCache.get(key)
     if (!val) {
       const wallOpts =
         opts?.includeHidden || opts?.includeUnparented
           ? { includeHidden: opts.includeHidden, includeUnparented: opts.includeUnparented }
           : undefined
-      val = Object.freeze(extractLevelOpeningPrisms(getWalls(levelId, wallOpts)))
-      prismCache.set(key, val)
+      val = Object.freeze(extractLevelOpeningPrisms(getWalls(normLevelId, wallOpts)))
+      setBoundedCache(prismCache, key, val)
     }
     return val
   }
@@ -301,14 +318,15 @@ export function compileBuildingAnatomy(
     levelId: string | null,
     opts?: { readonly includeHidden?: boolean; readonly includeUnparented?: boolean },
   ): LevelFootprintModel => {
-    const key = `${encodeLevelCacheKey(levelId)}|${opts?.includeHidden ? 1 : 0}|${opts?.includeUnparented ? 1 : 0}`
+    const normLevelId = normalizeLevelId(levelId)
+    const key = `${encodeLevelCacheKey(normLevelId)}|${opts?.includeHidden ? 1 : 0}|${opts?.includeUnparented ? 1 : 0}`
     let val = footprintCache.get(key)
     if (!val) {
       const wallOpts =
         opts?.includeHidden || opts?.includeUnparented
           ? { includeHidden: opts.includeHidden, includeUnparented: opts.includeUnparented }
           : undefined
-      const fp = compileLevelFootprint(nodes, levelId, getWalls(levelId, wallOpts), wallOpts)
+      const fp = compileLevelFootprint(nodes, normLevelId, getWalls(normLevelId, wallOpts), wallOpts)
       Object.freeze(fp.boundedFaces)
       Object.freeze(fp.roomPolygons)
       for (const cluster of fp.clusters) {
@@ -317,15 +335,16 @@ export function compileBuildingAnatomy(
       }
       Object.freeze(fp.clusters)
       val = Object.freeze(fp)
-      footprintCache.set(key, val)
+      setBoundedCache(footprintCache, key, val)
     }
     return val
   }
 
   const getRoofShell = (levelId: string | null, opts?: CompileRoofShellOptions): LevelRoofShell => {
+    const normLevelId = normalizeLevelId(levelId)
     const includeHidden = opts?.includeHidden ?? false
-    const wallH = getLevelHeightM(levelId, includeHidden ? { includeHiddenWalls: true } : undefined)
-    const key = `${encodeLevelCacheKey(levelId)}|${includeHidden ? 1 : 0}|${opts?.clampOverhangToEave ? 1 : 0}|${opts?.footprintPadM ?? ''}|${opts?.fallbackPitchRiseOver12 ?? ''}|${opts?.levelBaseY ?? ''}|${opts?.wallBounds ? `${opts.wallBounds.minX},${opts.wallBounds.maxX},${opts.wallBounds.minZ},${opts.wallBounds.maxZ}` : ''}`
+    const wallH = getLevelHeightM(normLevelId, includeHidden ? { includeHiddenWalls: true } : undefined)
+    const key = `${encodeLevelCacheKey(normLevelId)}|${includeHidden ? 1 : 0}|${opts?.clampOverhangToEave ? 1 : 0}|${opts?.footprintPadM ?? ''}|${opts?.fallbackPitchRiseOver12 ?? ''}|${opts?.levelBaseY ?? ''}|${opts?.wallBounds ? `${opts.wallBounds.minX},${opts.wallBounds.maxX},${opts.wallBounds.minZ},${opts.wallBounds.maxZ}` : ''}`
     let val = roofCache.get(key)
     if (!val) {
       // When `includeHidden` is true and no explicit `wallBounds` were provided, omit `wallBounds`
@@ -335,14 +354,14 @@ export function compileBuildingAnatomy(
         ? opts.wallBounds
         : includeHidden
           ? null
-          : (getFootprint(levelId).bounds ?? null)
-      const shell = compileLevelRoofShell(nodes, levelId, wallH, {
+          : (getFootprint(normLevelId).bounds ?? null)
+      const shell = compileLevelRoofShell(nodes, normLevelId, wallH, {
         ...opts,
         wallBounds: resolvedWallBounds,
       })
       Object.freeze(shell.segments)
       val = Object.freeze(shell)
-      roofCache.set(key, val)
+      setBoundedCache(roofCache, key, val)
     }
     return val
   }

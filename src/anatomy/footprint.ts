@@ -1083,7 +1083,8 @@ export function clusterLevelFootprints(
       slabs.push(n)
     }
   }
-  return clusterLevelFootprintsFromNodes(nodes, levelId, walls, slabs, gapToleranceM, undefined, opts)
+  const safeGapToleranceM = Number.isFinite(gapToleranceM) ? Math.max(0, gapToleranceM) : 0.35
+  return clusterLevelFootprintsFromNodes(nodes, levelId, walls, slabs, safeGapToleranceM, undefined, opts)
 }
 
 /**
@@ -1242,10 +1243,10 @@ export function compileLevelFootprint(
 
   const defaultExteriorEntries = roomPolygons
     .filter((r) => OUTDOOR_ZONE_RE.test(r.normalizedText))
-    .map((r) => ({ polygon: r.polygon, bounds: r.bounds, areaSqM: Math.max(1e-6, polygonArea2D(r.polygon)) }))
+    .map((r) => ({ polygon: r.polygon, bounds: r.bounds, areaSqM: Math.max(1e-6, r.areaSqM) }))
   const defaultInteriorEntries = roomPolygons
     .filter((r) => !OUTDOOR_ZONE_RE.test(r.normalizedText))
-    .map((r) => ({ polygon: r.polygon, bounds: r.bounds, areaSqM: Math.max(1e-6, polygonArea2D(r.polygon)) }))
+    .map((r) => ({ polygon: r.polygon, bounds: r.bounds, areaSqM: Math.max(1e-6, r.areaSqM) }))
 
   const minContainingPolygonArea = (
     px: number,
@@ -1320,7 +1321,9 @@ export function compileLevelFootprint(
     const inOutdoor = Number.isFinite(minOutArea)
 
     if (precedence === 'room-first') {
-      const wallTol = opts?.wallToleranceM ?? 0.45
+      const rawTol = opts?.wallToleranceM
+      const wallTol =
+        typeof rawTol === 'number' && Number.isFinite(rawTol) ? Math.max(0, rawTol) : 0.45
       if (inInterior && inOutdoor) return minIntArea < minOutArea
       if (inInterior) return true
       if (inOutdoor) return false
@@ -1343,7 +1346,9 @@ export function compileLevelFootprint(
     }
 
     // 'wall-first' precedence (Electrical default)
-    const wallTol = opts?.wallToleranceM ?? 0.025
+    const rawTol = opts?.wallToleranceM
+    const wallTol =
+      typeof rawTol === 'number' && Number.isFinite(rawTol) ? Math.max(0, rawTol) : 0.025
     if (effectiveWalls.length === 0) {
       if (inInterior && inOutdoor) return minIntArea < minOutArea
       if (inOutdoor) return false

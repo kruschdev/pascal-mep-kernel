@@ -373,30 +373,33 @@ export function compileLegalCavityGraph(
   }
 
   const openingPad: Vec3 = [halfXZ, halfY, halfXZ]
-  const frozenOutdoorPolygons: readonly (readonly Vec2[])[] | undefined =
-    opts.outdoorPolygons !== undefined
-      ? Object.freeze(
-          opts.outdoorPolygons.map((poly) =>
-            Object.freeze(
-              (Array.isArray(poly) ? poly : []).map((pt) =>
-                Object.freeze([Number(pt?.[0]), Number(pt?.[1])] as const),
-              ),
-            ),
-          ),
-        )
-      : undefined
-  const frozenInteriorPolygons: readonly (readonly Vec2[])[] | undefined =
-    opts.interiorPolygons !== undefined
-      ? Object.freeze(
-          opts.interiorPolygons.map((poly) =>
-            Object.freeze(
-              (Array.isArray(poly) ? poly : []).map((pt) =>
-                Object.freeze([Number(pt?.[0]), Number(pt?.[1])] as const),
-              ),
-            ),
-          ),
-        )
-      : undefined
+  const sanitizeOverridePolygons = (
+    polys: readonly (readonly Vec2[])[] | undefined,
+  ): readonly (readonly Vec2[])[] | undefined => {
+    if (polys === undefined) return undefined
+    const cleaned: (readonly Vec2[])[] = []
+    for (const poly of polys) {
+      if (!Array.isArray(poly)) continue
+      const pts: Vec2[] = []
+      for (const pt of poly) {
+        if (
+          Array.isArray(pt) &&
+          typeof pt[0] === 'number' &&
+          Number.isFinite(pt[0]) &&
+          typeof pt[1] === 'number' &&
+          Number.isFinite(pt[1])
+        ) {
+          pts.push(Object.freeze([pt[0], pt[1]] as const))
+        }
+      }
+      if (pts.length >= 3) {
+        cleaned.push(Object.freeze(pts))
+      }
+    }
+    return Object.freeze(cleaned)
+  }
+  const frozenOutdoorPolygons = sanitizeOverridePolygons(opts.outdoorPolygons)
+  const frozenInteriorPolygons = sanitizeOverridePolygons(opts.interiorPolygons)
   const fpPointOpts: FootprintPointOptions = {
     precedence: 'room-first',
     wallToleranceM: FOOTPRINT_STRICT_WALL_TOL_M,
@@ -1460,6 +1463,8 @@ export function compileLegalCavityGraph(
             }
           }
         }
+        // Never silently fall through to a skewed 3D diagonal edge when orthogonal decomposition was requested
+        continue
       }
 
       if (cand.distSq > 1e-8 && !isFootprintLayerSegInside(srcPos, targetPos)) continue
