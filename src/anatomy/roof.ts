@@ -800,12 +800,14 @@ function resolveFallbackPitchRiseOver12(
   nodes: Readonly<Record<string, SceneNodeLike>>,
   levelId: string | null,
   explicitOverride: number | undefined,
+  includeHidden = false,
 ): number {
   if (typeof explicitOverride === 'number' && Number.isFinite(explicitOverride) && explicitOverride >= 0) {
     return explicitOverride
   }
   for (const n of Object.values(nodes)) {
     if (n.type !== 'structural:assembly') continue
+    if (!includeHidden && n.visible === false) continue
     if (levelId && !belongsToLevel(nodes, n, levelId)) continue
     const r = n.roofPitchRise
     if (typeof r === 'number' && Number.isFinite(r) && r >= 0) {
@@ -848,6 +850,7 @@ export function compileLevelRoofShell(
     nodes,
     levelId,
     opts.fallbackPitchRiseOver12,
+    includeHidden,
   )
 
   const isFlatRoof =
@@ -949,7 +952,9 @@ export function compileLevelRoofShell(
     if (x1 - x0 < 1e-4 && z1 - z0 < 1e-4) {
       return roofEnvelopeY(x0, z0)
     }
-    const gridDivs = segments.length > 0 ? 4 : 2
+    const maxSpan = Math.max(x1 - x0, z1 - z0)
+    const gridDivs =
+      segments.length > 0 ? Math.max(4, Math.min(24, Math.ceil(maxSpan / 0.5))) : 2
     let minY = Number.POSITIVE_INFINITY
     for (let ix = 0; ix <= gridDivs; ix++) {
       const sx = x0 + ((x1 - x0) * ix) / gridDivs

@@ -143,7 +143,10 @@ export function fromTupleAabb3(box: TupleAabb3): Aabb3 {
 }
 
 export function expandAabb3(box: Aabb3, margin: number | Vec3): Aabb3 {
-  const [mx, my, mz] = typeof margin === 'number' ? [margin, margin, margin] : margin
+  const [rawMx, rawMy, rawMz] = typeof margin === 'number' ? [margin, margin, margin] : margin
+  const mx = Number.isFinite(rawMx) ? rawMx : 0
+  const my = Number.isFinite(rawMy) ? rawMy : 0
+  const mz = Number.isFinite(rawMz) ? rawMz : 0
   return {
     minX: box.minX - mx,
     minY: box.minY - my,
@@ -297,6 +300,7 @@ export function segmentIntersectsOrientedPrismY(
   eps = 1e-6,
 ): boolean {
   const [px, py, pz] = typeof padM === 'number' ? [padM, padM, padM] : padM
+  if (!Number.isFinite(px) || !Number.isFinite(py) || !Number.isFinite(pz)) return false
   const posPx = Math.max(0, px)
   const posPz = Math.max(0, pz)
   const absCos = Math.abs(prism.cos)
@@ -400,15 +404,21 @@ const MIN_PATH_SEGMENT_LEN_M = 1e-4
 
 export function countPathBendDegrees(path: ReadonlyArray<Vec3>): number {
   let total = 0
+  let prevPt: Vec3 | null = null
   let prevDir: Vec3 | null = null
-  for (let i = 1; i < path.length; i++) {
-    const a = path[i - 1]!
-    const b = path[i]!
-    const dx = b[0] - a[0]
-    const dy = b[1] - a[1]
-    const dz = b[2] - a[2]
+  for (let i = 0; i < path.length; i++) {
+    const b = path[i]
+    if (!isVec3(b)) continue
+    if (!prevPt) {
+      prevPt = b
+      continue
+    }
+    const dx = b[0] - prevPt[0]
+    const dy = b[1] - prevPt[1]
+    const dz = b[2] - prevPt[2]
     const len = Math.hypot(dx, dy, dz)
-    if (len < MIN_PATH_SEGMENT_LEN_M) continue
+    if (!Number.isFinite(len) || len < MIN_PATH_SEGMENT_LEN_M) continue
+    prevPt = b
     const dir: Vec3 = [dx / len, dy / len, dz / len]
     if (prevDir) {
       const dot = Math.max(-1, Math.min(1, prevDir[0] * dir[0] + prevDir[1] * dir[1] + prevDir[2] * dir[2]))
@@ -423,15 +433,21 @@ export function countPathBendDegrees(path: ReadonlyArray<Vec3>): number {
 export function countPathElbows(path: ReadonlyArray<Vec3>): { elbows90: number; elbows45: number } {
   let elbows90 = 0
   let elbows45 = 0
+  let prevPt: Vec3 | null = null
   let prevDir: Vec3 | null = null
-  for (let i = 1; i < path.length; i++) {
-    const a = path[i - 1]!
-    const b = path[i]!
-    const dx = b[0] - a[0]
-    const dy = b[1] - a[1]
-    const dz = b[2] - a[2]
+  for (let i = 0; i < path.length; i++) {
+    const b = path[i]
+    if (!isVec3(b)) continue
+    if (!prevPt) {
+      prevPt = b
+      continue
+    }
+    const dx = b[0] - prevPt[0]
+    const dy = b[1] - prevPt[1]
+    const dz = b[2] - prevPt[2]
     const len = Math.hypot(dx, dy, dz)
-    if (len < MIN_PATH_SEGMENT_LEN_M) continue
+    if (!Number.isFinite(len) || len < MIN_PATH_SEGMENT_LEN_M) continue
+    prevPt = b
     const dir: Vec3 = [dx / len, dy / len, dz / len]
     if (prevDir) {
       const dot = Math.max(-1, Math.min(1, prevDir[0] * dir[0] + prevDir[1] * dir[1] + prevDir[2] * dir[2]))

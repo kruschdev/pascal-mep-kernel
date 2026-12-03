@@ -616,7 +616,7 @@ function evaluateSpliceBatch(
       for (let qi = 0; qi < compacted.length; qi++) {
         const p = compacted[qi]!
         if (qi > 0) key += '|'
-        key += `${Math.round(p[0] * 10000)},${Math.round(p[1] * 10000)},${Math.round(p[2] * 10000)}`
+        key += `${round4(p[0])},${round4(p[1])},${round4(p[2])}`
       }
       if (seenKeys.has(key)) continue
       seenKeys.add(key)
@@ -2252,12 +2252,13 @@ function finalizeRouteResult(params: {
   })
   const clashSet = new Set<string>()
   for (const c of pathClashes) clashSet.add(c.obstacle.nodeId)
-  const clashObstacleIds = [...clashSet]
+  const clashObstacleIds = [...clashSet].sort()
 
   const avoidedObstacleIds: string[] = []
   for (const id of encounteredObstacleIds) {
     if (!clashSet.has(id)) avoidedObstacleIds.push(id)
   }
+  avoidedObstacleIds.sort()
 
   const openingHits = countPathOpeningPrismHits(path, openingPrisms, [halfXZ, halfY, halfXZ])
   const roofViolation = !roofShell.isPathClearOfRoof(path, halfY, roofClearanceM)

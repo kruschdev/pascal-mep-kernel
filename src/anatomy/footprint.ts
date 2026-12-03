@@ -170,6 +170,12 @@ export function pointInPolygon2D(
 ): boolean {
   const n = polygon.length
   if (n < 3 || !Number.isFinite(px) || !Number.isFinite(pz)) return false
+  for (let i = 0; i < n; i++) {
+    const p = polygon[i]
+    if (!p || typeof p[0] !== 'number' || !Number.isFinite(p[0]) || typeof p[1] !== 'number' || !Number.isFinite(p[1])) {
+      return false
+    }
+  }
   const safeEdgeTol = Number.isFinite(edgeTol) && edgeTol > 0 ? edgeTol : 0
   let inside = false
   for (let i = 0, j = n - 1; i < n; j = i++) {
@@ -179,9 +185,6 @@ export function pointInPolygon2D(
     const zi = pi[1]
     const xj = pj[0]
     const zj = pj[1]
-    if (!Number.isFinite(xi) || !Number.isFinite(zi) || !Number.isFinite(xj) || !Number.isFinite(zj)) {
-      return false
-    }
     if (safeEdgeTol > 0 && distancePointToSegment2D(px, pz, xj, zj, xi, zi) <= safeEdgeTol) {
       return true
     }
@@ -281,9 +284,9 @@ export function polygonBounds2D(polygon: ReadonlyArray<Vec2>): XzBounds2D | null
   let maxZ = Number.NEGATIVE_INFINITY
   for (const pt of polygon) {
     if (!Array.isArray(pt) || pt.length < 2) continue
-    const x = Number(pt[0])
-    const z = Number(pt[1])
-    if (!Number.isFinite(x) || !Number.isFinite(z)) continue
+    const x = pt[0]
+    const z = pt[1]
+    if (typeof x !== 'number' || !Number.isFinite(x) || typeof z !== 'number' || !Number.isFinite(z)) continue
     if (x < minX) minX = x
     if (x > maxX) maxX = x
     if (z < minZ) minZ = z
@@ -683,9 +686,9 @@ function buildBaseRoomPolygonsFromNodes(
     const poly: Vec2[] = []
     for (const pt of n.polygon) {
       if (!Array.isArray(pt) || pt.length < 2) continue
-      const x = Number(pt[0])
-      const z = Number(pt[1])
-      if (Number.isFinite(x) && Number.isFinite(z)) {
+      const x = pt[0]
+      const z = pt[1]
+      if (typeof x === 'number' && Number.isFinite(x) && typeof z === 'number' && Number.isFinite(z)) {
         poly.push([x, z])
       }
     }
@@ -827,11 +830,20 @@ export function computeLevelBounds(
     if (!belongsToLevel(nodes, n, levelId, opts)) continue
 
     if (n.type === 'wall' && Array.isArray(n.start) && Array.isArray(n.end)) {
-      const sx = Number(n.start[0])
-      const sz = Number(n.start[1])
-      const ex = Number(n.end[0])
-      const ez = Number(n.end[1])
-      if (Number.isFinite(sx) && Number.isFinite(sz) && Number.isFinite(ex) && Number.isFinite(ez)) {
+      const sx = n.start[0]
+      const sz = n.start[1]
+      const ex = n.end[0]
+      const ez = n.end[1]
+      if (
+        typeof sx === 'number' &&
+        Number.isFinite(sx) &&
+        typeof sz === 'number' &&
+        Number.isFinite(sz) &&
+        typeof ex === 'number' &&
+        Number.isFinite(ex) &&
+        typeof ez === 'number' &&
+        Number.isFinite(ez)
+      ) {
         if (sx < minX) minX = sx
         if (ex < minX) minX = ex
         if (sx > maxX) maxX = sx
@@ -844,9 +856,9 @@ export function computeLevelBounds(
     } else if (n.type === 'slab' && Array.isArray(n.polygon)) {
       for (const pt of n.polygon) {
         if (!Array.isArray(pt) || pt.length < 2) continue
-        const x = Number(pt[0])
-        const z = Number(pt[1])
-        if (Number.isFinite(x) && Number.isFinite(z)) {
+        const x = pt[0]
+        const z = pt[1]
+        if (typeof x === 'number' && Number.isFinite(x) && typeof z === 'number' && Number.isFinite(z)) {
           if (x < minX) minX = x
           if (x > maxX) maxX = x
           if (z < minZ) minZ = z
@@ -924,11 +936,20 @@ function clusterLevelFootprintsFromNodes(
     elev: number
   }> = []
   for (const w of walls) {
-    const sx = Number(w.start![0])
-    const sz = Number(w.start![1])
-    const ex = Number(w.end![0])
-    const ez = Number(w.end![1])
-    if (!Number.isFinite(sx) || !Number.isFinite(sz) || !Number.isFinite(ex) || !Number.isFinite(ez)) {
+    const sx = w.start![0]
+    const sz = w.start![1]
+    const ex = w.end![0]
+    const ez = w.end![1]
+    if (
+      typeof sx !== 'number' ||
+      !Number.isFinite(sx) ||
+      typeof sz !== 'number' ||
+      !Number.isFinite(sz) ||
+      typeof ex !== 'number' ||
+      !Number.isFinite(ex) ||
+      typeof ez !== 'number' ||
+      !Number.isFinite(ez)
+    ) {
       continue
     }
     const wb = {
@@ -1104,9 +1125,9 @@ export function isOutdoorOrUnwalledSlab(
   const poly: Vec2[] = []
   for (const pt of slab.polygon) {
     if (!Array.isArray(pt) || pt.length < 2) continue
-    const x = Number(pt[0])
-    const z = Number(pt[1])
-    if (Number.isFinite(x) && Number.isFinite(z)) {
+    const x = pt[0]
+    const z = pt[1]
+    if (typeof x === 'number' && Number.isFinite(x) && typeof z === 'number' && Number.isFinite(z)) {
       poly.push([x, z])
     }
   }
@@ -1133,7 +1154,28 @@ export function isOutdoorOrUnwalledSlab(
       if (pointInPolygon2D(sx, sz, poly, 0)) samples.push([sx, sz])
     }
   }
-  if (samples.length === 0) samples.push([cx, cz])
+  if (samples.length === 0) {
+    for (let i = 0; i < poly.length; i++) {
+      const a = poly[i]!
+      const b = poly[(i + 1) % poly.length]!
+      const mx = (a[0] + b[0]) * 0.5
+      const mz = (a[1] + b[1]) * 0.5
+      const elen = Math.hypot(b[0] - a[0], b[1] - a[1])
+      if (elen > 1e-6) {
+        const nx = (-(b[1] - a[1]) / elen) * 1e-4
+        const nz = ((b[0] - a[0]) / elen) * 1e-4
+        if (pointInPolygon2D(mx + nx, mz + nz, poly, 0)) {
+          samples.push([mx + nx, mz + nz])
+          continue
+        }
+        if (pointInPolygon2D(mx - nx, mz - nz, poly, 0)) {
+          samples.push([mx - nx, mz - nz])
+          continue
+        }
+      }
+      samples.push([mx, mz])
+    }
+  }
 
   if (outdoorZonePolys.length > 0) {
     let outdoorCount = 0
@@ -1195,11 +1237,20 @@ export function compileLevelFootprint(
       roomNodes.push(n)
     } else if (n.type === 'wall' && Array.isArray(n.start) && Array.isArray(n.end)) {
       visibleWallNodes.push(n)
-      const sx = Number(n.start[0])
-      const sz = Number(n.start[1])
-      const ex = Number(n.end[0])
-      const ez = Number(n.end[1])
-      if (Number.isFinite(sx) && Number.isFinite(sz) && Number.isFinite(ex) && Number.isFinite(ez)) {
+      const sx = n.start[0]
+      const sz = n.start[1]
+      const ex = n.end[0]
+      const ez = n.end[1]
+      if (
+        typeof sx === 'number' &&
+        Number.isFinite(sx) &&
+        typeof sz === 'number' &&
+        Number.isFinite(sz) &&
+        typeof ex === 'number' &&
+        Number.isFinite(ex) &&
+        typeof ez === 'number' &&
+        Number.isFinite(ez)
+      ) {
         if (sx < bMinX) bMinX = sx
         if (ex < bMinX) bMinX = ex
         if (sx > bMaxX) bMaxX = sx
@@ -1213,9 +1264,9 @@ export function compileLevelFootprint(
       if (n.polygon.length >= 3) visibleSlabNodes.push(n)
       for (const pt of n.polygon) {
         if (!Array.isArray(pt) || pt.length < 2) continue
-        const x = Number(pt[0])
-        const z = Number(pt[1])
-        if (Number.isFinite(x) && Number.isFinite(z)) {
+        const x = pt[0]
+        const z = pt[1]
+        if (typeof x === 'number' && Number.isFinite(x) && typeof z === 'number' && Number.isFinite(z)) {
           if (x < bMinX) bMinX = x
           if (x > bMaxX) bMaxX = x
           if (z < bMinZ) bMinZ = z

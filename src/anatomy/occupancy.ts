@@ -78,7 +78,9 @@ const DECIMAL_TO_NOMINAL_KEY: Readonly<Record<number, string>> = {
 }
 
 function canonicalizeNumericNominalKey(value: number): string {
-  const exact = DECIMAL_TO_NOMINAL_KEY[value]
+  const exact = Object.hasOwn(DECIMAL_TO_NOMINAL_KEY, value)
+    ? DECIMAL_TO_NOMINAL_KEY[value]
+    : undefined
   if (exact) return exact
   if (Math.abs(value - Math.round(value)) < 1e-6) {
     return String(Math.round(value))
@@ -300,11 +302,12 @@ function createThreeYawPrism(params: {
   yMin: number
   yMax: number
 }): OrientedPrismY {
+  const yaw = Number.isFinite(params.rotY) ? params.rotY : 0
   return createOrientedPrismY({
     centerX: params.centerX,
     centerZ: params.centerZ,
-    cos: Math.cos(params.rotY),
-    sin: -Math.sin(params.rotY),
+    cos: Math.cos(yaw),
+    sin: -Math.sin(yaw),
     lxMin: params.lxMin,
     lxMax: params.lxMax,
     lzMin: params.lzMin,
@@ -1433,7 +1436,9 @@ export class TradeOccupancyGrid {
     const halfXZ = clampNonNegative(params.halfXZ, 0)
     const halfY = clampNonNegative(params.halfY, 0)
     const clearanceM = clampNonNegative(params.clearanceM, DEFAULT_CLEARANCE_M)
-    const priorityRank = TRADE_PRIORITY_RANK[params.trade]
+    const priorityRank = Object.hasOwn(TRADE_PRIORITY_RANK, params.trade)
+      ? TRADE_PRIORITY_RANK[params.trade]
+      : 4
     const label = params.label ?? `Reserved ${params.trade} run (${params.runId})`
 
     const ids = new Set<string>()
@@ -1480,16 +1485,58 @@ export class TradeOccupancyGrid {
     const clearanceM = clampNonNegative(params.clearanceM, DEFAULT_CLEARANCE_M)
     const nodeId = params.nodeId ?? reservationId
 
+    const validPrism =
+      params.prism !== undefined &&
+      Number.isFinite(params.prism.centerX) &&
+      Number.isFinite(params.prism.centerZ) &&
+      Number.isFinite(params.prism.cos) &&
+      Number.isFinite(params.prism.sin) &&
+      Number.isFinite(params.prism.lxMin) &&
+      Number.isFinite(params.prism.lxMax) &&
+      Number.isFinite(params.prism.lzMin) &&
+      Number.isFinite(params.prism.lzMax) &&
+      Number.isFinite(params.prism.yMin) &&
+      Number.isFinite(params.prism.yMax) &&
+      params.prism.lxMin <= params.prism.lxMax &&
+      params.prism.lzMin <= params.prism.lzMax &&
+      params.prism.yMin <= params.prism.yMax
+        ? params.prism
+        : undefined
+    const rawAabb = validPrism ? validPrism.aabb : params.aabb
+    const boxValid =
+      rawAabb !== null &&
+      rawAabb !== undefined &&
+      Number.isFinite(rawAabb.minX) &&
+      Number.isFinite(rawAabb.maxX) &&
+      Number.isFinite(rawAabb.minY) &&
+      Number.isFinite(rawAabb.maxY) &&
+      Number.isFinite(rawAabb.minZ) &&
+      Number.isFinite(rawAabb.maxZ)
+    if (!boxValid) {
+      this._reservations.set(reservationId, new Set())
+      return reservationId
+    }
+    const normalizedAabb: Aabb3 = {
+      minX: Math.min(rawAabb.minX, rawAabb.maxX),
+      maxX: Math.max(rawAabb.minX, rawAabb.maxX),
+      minY: Math.min(rawAabb.minY, rawAabb.maxY),
+      maxY: Math.max(rawAabb.minY, rawAabb.maxY),
+      minZ: Math.min(rawAabb.minZ, rawAabb.maxZ),
+      maxZ: Math.max(rawAabb.minZ, rawAabb.maxZ),
+    }
+
     this._activeIds.add(reservationId)
     this._obstacles.push({
       id: reservationId,
       nodeId,
       trade: params.trade,
-      priorityRank: TRADE_PRIORITY_RANK[params.trade],
+      priorityRank: Object.hasOwn(TRADE_PRIORITY_RANK, params.trade)
+        ? TRADE_PRIORITY_RANK[params.trade]
+        : 4,
       kind: params.kind,
       label: params.label ?? `${params.kind} (${nodeId})`,
-      aabb: params.prism ? params.prism.aabb : params.aabb,
-      ...(params.prism ? { prism: params.prism } : {}),
+      aabb: normalizedAabb,
+      ...(validPrism ? { prism: validPrism } : {}),
       requiredClearanceM: clearanceM,
     })
 

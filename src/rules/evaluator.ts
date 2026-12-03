@@ -337,6 +337,20 @@ function evaluateOpeningKeepout(
     ]
   }
 
+  if (
+    candidate.openingSillYM !== undefined &&
+    candidate.openingHeadYM !== undefined &&
+    candidate.openingSillYM > candidate.openingHeadYM
+  ) {
+    return [
+      makeViolation(
+        rule,
+        candidate,
+        `${candidate.role ?? candidate.kind} has inverted opening bounds (sill ${round3(candidate.openingSillYM)}m > head ${round3(candidate.openingHeadYM)}m) (${rule.codeRef}).`,
+      ),
+    ]
+  }
+
   // Horizontal proximity filter (if supplied by caller)
   if (candidate.openingHorizontalDistM !== undefined) {
     const clearHorizontally =
@@ -791,8 +805,8 @@ function evaluateMaterialPolicy(
     !flaggedByForbidden &&
     params.requiredMaterials &&
     params.requiredMaterials.length > 0 &&
-    hasMaterial &&
-    !matchesAnyToken(candidate.material, params.requiredMaterials)
+    candidate.material !== undefined &&
+    (!hasMaterial || !matchesAnyToken(candidate.material, params.requiredMaterials))
   ) {
     violations.push(
       makeViolation(
@@ -946,6 +960,20 @@ function evaluateWallCavityFit(
         rule,
         candidate,
         `Non-finite wall-cavity-fit measurement (nominalSizeIn=${String(candidate.nominalSizeIn)}, wallThicknessM=${String(candidate.wallThicknessM)}, ${rule.codeRef}).`,
+      ),
+    ]
+  }
+
+  if (
+    !Number.isFinite(params.minPipeNominalIn) ||
+    !Number.isFinite(params.minWallThicknessM) ||
+    !Number.isFinite(params.max2x4WallThicknessM)
+  ) {
+    return [
+      makeViolation(
+        rule,
+        candidate,
+        `Invalid non-finite wall-cavity-fit rule thresholds (${rule.codeRef}).`,
       ),
     ]
   }

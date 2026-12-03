@@ -344,7 +344,13 @@ export function compileBuildingAnatomy(
     const normLevelId = normalizeLevelId(levelId)
     const includeHidden = opts?.includeHidden ?? false
     const wallH = getLevelHeightM(normLevelId, includeHidden ? { includeHiddenWalls: true } : undefined)
-    const key = `${encodeLevelCacheKey(normLevelId)}|${includeHidden ? 1 : 0}|${opts?.clampOverhangToEave ? 1 : 0}|${opts?.footprintPadM ?? ''}|${opts?.fallbackPitchRiseOver12 ?? ''}|${opts?.levelBaseY ?? ''}|${opts?.wallBounds ? `${opts.wallBounds.minX},${opts.wallBounds.maxX},${opts.wallBounds.minZ},${opts.wallBounds.maxZ}` : ''}`
+    const wbKey =
+      opts?.wallBounds === undefined
+        ? 'auto'
+        : opts.wallBounds === null
+          ? 'null'
+          : `${opts.wallBounds.minX},${opts.wallBounds.maxX},${opts.wallBounds.minZ},${opts.wallBounds.maxZ}`
+    const key = `${encodeLevelCacheKey(normLevelId)}|${includeHidden ? 1 : 0}|${opts?.clampOverhangToEave ? 1 : 0}|${opts?.footprintPadM ?? ''}|${opts?.fallbackPitchRiseOver12 ?? ''}|${opts?.levelBaseY ?? ''}|${wbKey}`
     let val = roofCache.get(key)
     if (!val) {
       // When `includeHidden` is true and no explicit `wallBounds` were provided, omit `wallBounds`
@@ -370,7 +376,7 @@ export function compileBuildingAnatomy(
     levelId: string | null,
     opts: ExtractTradeOccupancyOptions,
   ): TradeOccupancyGrid => {
-    const obstacles = extractTradeOccupancyObstacles(nodes, levelId, opts)
+    const obstacles = extractTradeOccupancyObstacles(nodes, normalizeLevelId(levelId), opts)
     return new TradeOccupancyGrid(obstacles)
   }
 

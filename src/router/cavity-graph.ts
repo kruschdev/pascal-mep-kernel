@@ -1368,6 +1368,7 @@ export function compileLegalCavityGraph(
         } else if (vertices.length + 2 <= MAX_TOTAL_VERTICES_TARGET) {
           const plumbPos: Vec3 = [srcPos[0], targetPos[1], srcPos[2]]
           const plumbOk =
+            footprint.isPointInside(plumbPos[0], plumbPos[2], fpPointOpts) &&
             (!checkRoof || isRoofSegmentClear(srcPos, plumbPos)) &&
             (!checkOpenings || !segmentIntersectsAnyOpening(srcPos, plumbPos, openingPrisms, openingPad))
 
