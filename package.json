@@ -1,7 +1,7 @@
 {
   "name": "@kruschdev/pascal-mep-kernel",
-  "version": "0.1.3",
-  "description": "Shared zero-dependency 3-layer spatial anatomy, legal-cavity MEP routing graph, and single-source declarative code constraint engine for Pascal Editor plugins.",
+  "version": "0.2.0",
+  "description": "Shared zero-dependency 4-layer spatial anatomy, legal-cavity MEP routing graph, declarative code constraint engine, and unified CSI/UniFormat BOM contract for Pascal Editor plugins.",
   "author": "Kevin Ruschman <kruschdev@users.noreply.github.com>",
   "license": "MIT",
   "repository": {
@@ -42,10 +42,18 @@
       "import": "./dist/rules/index.js",
       "default": "./dist/rules/index.js"
     },
+    "./bom": {
+      "types": "./dist/bom/index.d.ts",
+      "import": "./dist/bom/index.js",
+      "default": "./dist/bom/index.js"
+    },
+    "./bom/schema.json": "./dist/bom/pascal-bom-1.1.schema.json",
+    "./bom/schema-1.0.json": "./dist/bom/pascal-bom-1.0.schema.json",
     "./package.json": "./package.json"
   },
   "files": [
     "dist",
+    "schemas",
     "README.md",
     "LICENSE"
   ],
@@ -54,7 +62,9 @@
     "check-types": "tsc --noEmit",
     "test": "bun test src",
     "check:purity": "bun scripts/check-purity.ts",
-    "check": "bun run check-types && bun run test && bun run check:purity && bun run build"
+    "generate:schema": "bun scripts/check-schema-parity.ts --write",
+    "check:schema": "bun scripts/check-schema-parity.ts",
+    "check": "bun run check-types && bun run test && bun run check:purity && bun run build && bun run check:schema"
   },
   "devDependencies": {
     "@types/bun": "^1.3.5",

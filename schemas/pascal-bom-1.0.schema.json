@@ -1,0 +1,647 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://krusch.dev/schemas/pascal-bom/1.0.json",
+  "title": "Pascal Unified Bill of Materials (pascal-bom/1.0)",
+  "description": "Canonical multi-trade construction & procurement BOM schema shared across Pascal Editor plugins, keyed by CSI MasterFormat 2020 and ASTM UniFormat II.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schemaVersion",
+    "generatedAt",
+    "pricingContext",
+    "pluginsIncluded",
+    "lines",
+    "supersededLines",
+    "summary",
+    "diagnostics",
+    "disclaimer"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "format": "uri"
+    },
+    "schemaVersion": {
+      "type": "string",
+      "pattern": "^pascal-bom/1\\.\\d+$"
+    },
+    "generatedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "project": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "address": {
+          "type": "string"
+        },
+        "sceneHash": {
+          "type": "string"
+        }
+      }
+    },
+    "pricingContext": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "currency",
+        "defaultLaborRateUsd",
+        "materialMarkupPct",
+        "salesTaxPct",
+        "taxOnMarkup",
+        "regionCostFactor"
+      ],
+      "properties": {
+        "currency": {
+          "const": "USD"
+        },
+        "defaultLaborRateUsd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "laborRateByTradeUsd": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "minimum": 0
+          }
+        },
+        "materialMarkupPct": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 200
+        },
+        "salesTaxPct": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 30
+        },
+        "taxOnMarkup": {
+          "type": "boolean"
+        },
+        "regionCostFactor": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "priceOverridesBySku": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number",
+            "minimum": 0
+          }
+        },
+        "codeEditions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "climateZone": {
+          "type": "string"
+        }
+      }
+    },
+    "pluginsIncluded": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "plugin",
+          "laborIncluded",
+          "lineCount"
+        ],
+        "properties": {
+          "plugin": {
+            "enum": [
+              "pascal-plugin-structural",
+              "pascal-plugin-plumbing",
+              "pascal-plugin-hvac",
+              "pascal-plugin-electrical",
+              "pascal-plugin-surfaces",
+              "pascal-plugin-furnishings",
+              "pascal-plugin-catalog",
+              "custom"
+            ]
+          },
+          "pluginVersion": {
+            "type": "string"
+          },
+          "laborIncluded": {
+            "type": "boolean"
+          },
+          "lineCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    },
+    "lines": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PascalBomLine"
+      }
+    },
+    "supersededLines": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PascalBomLine"
+      }
+    },
+    "summary": {
+      "$ref": "#/$defs/PascalBomSummary"
+    },
+    "diagnostics": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/BomDiagnostic"
+      }
+    },
+    "disclaimer": {
+      "type": "string"
+    }
+  },
+  "$defs": {
+    "BomRollupBucket": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "key",
+        "label",
+        "lineCount",
+        "materialUsd",
+        "laborHours",
+        "laborUsd",
+        "equipmentUsd",
+        "subtotalUsd"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "lineCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "materialUsd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "laborHours": {
+          "type": "number",
+          "minimum": 0
+        },
+        "laborUsd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "equipmentUsd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "subtotalUsd": {
+          "type": "number",
+          "minimum": 0
+        }
+      }
+    },
+    "BomDiagnostic": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "severity",
+        "code",
+        "plugin",
+        "message"
+      ],
+      "properties": {
+        "severity": {
+          "enum": [
+            "info",
+            "warning"
+          ]
+        },
+        "code": {
+          "enum": [
+            "UNKNOWN_SKU_NODE",
+            "ZERO_UNIT_PRICE",
+            "ALLOWANCE_SUPERSEDED",
+            "UNMAPPED_CSI_FALLBACK",
+            "LABOR_EXCLUDED_PLUGIN"
+          ]
+        },
+        "plugin": {
+          "enum": [
+            "pascal-plugin-structural",
+            "pascal-plugin-plumbing",
+            "pascal-plugin-hvac",
+            "pascal-plugin-electrical",
+            "pascal-plugin-surfaces",
+            "pascal-plugin-furnishings",
+            "pascal-plugin-catalog",
+            "custom"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1
+        },
+        "nodeIds": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "PascalBomSummary": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "lineCount",
+        "uniqueSkuCount",
+        "supersededLineCount",
+        "materialSubtotalUsd",
+        "markupPct",
+        "markupUsd",
+        "salesTaxPct",
+        "salesTaxUsd",
+        "laborHoursTotal",
+        "laborSubtotalUsd",
+        "equipmentSubtotalUsd",
+        "grandTotalUsd",
+        "byTrade",
+        "byCsiDivision",
+        "byUniFormat",
+        "byCostScope",
+        "byLevel",
+        "byRoom"
+      ],
+      "properties": {
+        "lineCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "uniqueSkuCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "supersededLineCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "materialSubtotalUsd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "markupPct": {
+          "type": "number",
+          "minimum": 0
+        },
+        "markupUsd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "salesTaxPct": {
+          "type": "number",
+          "minimum": 0
+        },
+        "salesTaxUsd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "laborHoursTotal": {
+          "type": "number",
+          "minimum": 0
+        },
+        "laborSubtotalUsd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "equipmentSubtotalUsd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "grandTotalUsd": {
+          "type": "number",
+          "minimum": 0
+        },
+        "byTrade": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BomRollupBucket"
+          }
+        },
+        "byCsiDivision": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BomRollupBucket"
+          }
+        },
+        "byUniFormat": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BomRollupBucket"
+          }
+        },
+        "byCostScope": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BomRollupBucket"
+          }
+        },
+        "byLevel": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BomRollupBucket"
+          }
+        },
+        "byRoom": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BomRollupBucket"
+          }
+        }
+      }
+    },
+    "PascalBomLine": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "lineId",
+        "classification",
+        "identity",
+        "cost",
+        "provenance"
+      ],
+      "properties": {
+        "lineId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "classification": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "csiMasterFormat",
+            "csiDivision",
+            "csiDivisionTitle",
+            "uniFormat",
+            "trade",
+            "category"
+          ],
+          "properties": {
+            "csiMasterFormat": {
+              "type": "string",
+              "pattern": "^\\d{2} \\d{2} \\d{2}$"
+            },
+            "csiDivision": {
+              "type": "string",
+              "pattern": "^\\d{2}$"
+            },
+            "csiDivisionTitle": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniFormat": {
+              "type": "string",
+              "minLength": 4
+            },
+            "trade": {
+              "enum": [
+                "structural",
+                "plumbing",
+                "hvac",
+                "electrical",
+                "surfaces",
+                "fenestration",
+                "fixtures",
+                "furnishings",
+                "outdoor"
+              ]
+            },
+            "category": {
+              "type": "string",
+              "minLength": 1
+            },
+            "retailCategory": {
+              "type": "string"
+            }
+          }
+        },
+        "identity": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "sku",
+            "name"
+          ],
+          "properties": {
+            "sku": {
+              "type": "string",
+              "minLength": 1
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "manufacturer": {
+              "type": "string"
+            },
+            "series": {
+              "type": "string"
+            },
+            "nominalCallout": {
+              "type": "string"
+            },
+            "cadSlug": {
+              "type": "string"
+            },
+            "pascalSkuId": {
+              "type": "string"
+            },
+            "codeRef": {
+              "type": "string"
+            },
+            "specUrl": {
+              "type": "string"
+            }
+          }
+        },
+        "cost": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "quantity",
+            "wastePct",
+            "unit",
+            "unitMaterialUsd",
+            "extendedMaterialUsd",
+            "laborHoursPerUnit",
+            "extendedLaborHours",
+            "laborRateUsd",
+            "extendedLaborUsd",
+            "unitEquipmentUsd",
+            "extendedEquipmentUsd",
+            "extendedTotalUsd"
+          ],
+          "properties": {
+            "quantity": {
+              "type": "number",
+              "minimum": 0
+            },
+            "wastePct": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "unit": {
+              "enum": [
+                "ea",
+                "lf",
+                "sf",
+                "sy",
+                "cy",
+                "cf",
+                "lb",
+                "gal",
+                "box",
+                "bag",
+                "roll",
+                "stick",
+                "sheet",
+                "panel",
+                "bundle",
+                "sq",
+                "coil",
+                "ls",
+                "hr"
+              ]
+            },
+            "unitLabel": {
+              "type": "string"
+            },
+            "unitMaterialUsd": {
+              "type": "number",
+              "minimum": 0
+            },
+            "extendedMaterialUsd": {
+              "type": "number",
+              "minimum": 0
+            },
+            "laborHoursPerUnit": {
+              "type": "number",
+              "minimum": 0
+            },
+            "extendedLaborHours": {
+              "type": "number",
+              "minimum": 0
+            },
+            "laborRateUsd": {
+              "type": "number",
+              "minimum": 0
+            },
+            "extendedLaborUsd": {
+              "type": "number",
+              "minimum": 0
+            },
+            "unitEquipmentUsd": {
+              "type": "number",
+              "minimum": 0
+            },
+            "extendedEquipmentUsd": {
+              "type": "number",
+              "minimum": 0
+            },
+            "extendedTotalUsd": {
+              "type": "number",
+              "minimum": 0
+            }
+          }
+        },
+        "provenance": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": [
+            "sourcePlugin",
+            "costScope",
+            "nodeIds",
+            "levels",
+            "rooms"
+          ],
+          "properties": {
+            "sourcePlugin": {
+              "enum": [
+                "pascal-plugin-structural",
+                "pascal-plugin-plumbing",
+                "pascal-plugin-hvac",
+                "pascal-plugin-electrical",
+                "pascal-plugin-surfaces",
+                "pascal-plugin-furnishings",
+                "pascal-plugin-catalog",
+                "custom"
+              ]
+            },
+            "costScope": {
+              "enum": [
+                "finish-sku",
+                "rough-in",
+                "site-built",
+                "assembly",
+                "allowance",
+                "consumable",
+                "service"
+              ]
+            },
+            "nodeIds": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "linkedNodeIds": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "levels": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "rooms": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "dedupeKey": {
+              "type": "string"
+            },
+            "supersededByLineId": {
+              "type": "string"
+            },
+            "supersededReason": {
+              "type": "string"
+            }
+          }
+        },
+        "notes": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

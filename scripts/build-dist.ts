@@ -5,6 +5,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { PASCAL_BOM_JSON_SCHEMA } from '../src/bom/schema'
 
 const rootDir = fileURLToPath(new URL('..', import.meta.url))
 const distDir = path.join(rootDir, 'dist')
@@ -17,6 +18,7 @@ const candidateEntrypoints = [
   'src/anatomy/index.ts',
   'src/router/index.ts',
   'src/rules/index.ts',
+  'src/bom/index.ts',
 ]
 
 const missingEntrypoints = candidateEntrypoints.filter((p) => !fs.existsSync(path.join(rootDir, p)))
@@ -69,4 +71,20 @@ if (tscProc.exitCode !== 0) {
   process.exit(tscProc.exitCode ?? 1)
 }
 
-console.log(`Built ${result.outputs.length} ESM output(s) + .d.ts declarations into dist/.`)
+// Emit authoritative JSON Schema Draft 2020-12 artifact (`pascal-bom-1.1.schema.json`) into `dist/bom/`
+// without mutating tracked `schemas/` (so `bun run check:schema` genuinely detects tracked schema drift),
+// and copy immutable `schemas/pascal-bom-1.0.schema.json` into `dist/bom/` (failing hard if absent).
+const schemaJson = `${JSON.stringify(PASCAL_BOM_JSON_SCHEMA, null, 2)}\n`
+const schemasDir = path.join(rootDir, 'schemas')
+fs.mkdirSync(path.join(distDir, 'bom'), { recursive: true })
+fs.writeFileSync(path.join(distDir, 'bom', 'pascal-bom-1.1.schema.json'), schemaJson, 'utf8')
+const legacyV10 = path.join(schemasDir, 'pascal-bom-1.0.schema.json')
+if (!fs.existsSync(legacyV10)) {
+  console.error(`Build failed: missing immutable legacy schema snapshot ${legacyV10}`)
+  process.exit(1)
+}
+fs.copyFileSync(legacyV10, path.join(distDir, 'bom', 'pascal-bom-1.0.schema.json'))
+
+console.log(
+  `Built ${result.outputs.length} ESM output(s), .d.ts declarations, and pascal-bom-1.1/1.0 schemas into dist/.`,
+)

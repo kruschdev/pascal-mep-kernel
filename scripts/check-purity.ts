@@ -7,6 +7,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { BunPlugin } from 'bun'
+import ts from 'typescript'
 
 const root = fs.realpathSync(fileURLToPath(new URL('..', import.meta.url)))
 // Reject ALL non-relative imports (bare npm packages, scoped `@pascal-app/*`, `node:*`, `bun:*`, `/abs/path`, etc.)
@@ -18,6 +19,7 @@ const entries = [
   'src/anatomy/index.ts',
   'src/router/index.ts',
   'src/rules/index.ts',
+  'src/bom/index.ts',
 ]
 
 const missingEntries = entries.filter((e) => !fs.existsSync(path.join(root, e)))
@@ -62,6 +64,61 @@ for (const entry of entries) {
     process.exit(1)
   }
   allHits.push(...hits)
+}
+
+// Static TypeScript AST scan to catch type-only imports (`import type ... from 'node:fs' | 'bun'`
+// and `type X = import('node:fs').Stats`) that Bun.build elides before onResolve executes and
+// that would otherwise leak into emitted .d.ts declaration files.
+function walkTsFiles(dir: string, acc: string[] = []): string[] {
+  for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (ent.name === '__tests__' || ent.name === 'node_modules') continue
+    const full = path.join(dir, ent.name)
+    if (ent.isDirectory()) walkTsFiles(full, acc)
+    else if (ent.isFile() && /\.[mc]?tsx?$/.test(ent.name) && !/\.test\.[mc]?tsx?$/.test(ent.name)) acc.push(full)
+  }
+  return acc
+}
+
+for (const file of walkTsFiles(path.join(root, 'src'))) {
+  const src = fs.readFileSync(file, 'utf8')
+  const sf = ts.createSourceFile(file, src, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS)
+  const rel = path.relative(root, file)
+  const checkSpec = (spec: string) => {
+    if (spec && nonRelativePattern.test(spec)) {
+      allHits.push({ entry: 'static-ast-scan', specifier: spec, importer: rel })
+    }
+  }
+  for (const ref of sf.typeReferenceDirectives) {
+    allHits.push({ entry: 'static-ast-scan', specifier: `/// <reference types="${ref.fileName}" />`, importer: rel })
+  }
+  for (const ref of sf.referencedFiles) {
+    checkSpec(ref.fileName)
+  }
+  const visit = (node: ts.Node) => {
+    if (
+      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
+      node.moduleSpecifier &&
+      ts.isStringLiteralLike(node.moduleSpecifier)
+    ) {
+      checkSpec(node.moduleSpecifier.text)
+    } else if (
+      ts.isImportTypeNode(node) &&
+      ts.isLiteralTypeNode(node.argument) &&
+      ts.isStringLiteralLike(node.argument.literal)
+    ) {
+      checkSpec(node.argument.literal.text)
+    } else if (
+      ts.isCallExpression(node) &&
+      node.expression.kind === ts.SyntaxKind.ImportKeyword
+    ) {
+      const firstArg = node.arguments[0]
+      if (firstArg && ts.isStringLiteralLike(firstArg)) {
+        checkSpec(firstArg.text)
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(sf)
 }
 
 if (allHits.length > 0) {
