@@ -53,6 +53,35 @@ All six MIT-licensed external plugins coordinate in real-world jobsite priority 
    - Typed `DeclarativeRule` schema and dual-projection evaluator (`filterLegalCandidates` for placement/routing generators and `evaluateDeclarativeRules` for live compliance auditors).
    - Enforces placement-vs-audit soundness (`effectivePlacementThreshold` + `validateRuleTable`) so placement rules are never looser than audit rules.
 
+4. **Layer 4: Unified Multi-Trade BOM (`@kruschdev/pascal-mep-kernel/bom`, `pascal-bom/1.1`)**
+   - `createBomLine` and `mergePascalBoms` turn per-trade `PascalBomFragment`s into one CSI MasterFormat / UniFormat II document with scope-aware deduplication (`finish-sku` supersedes `allowance` material), single-pass markup and tax, 4D phasing, and 7-facet rollups.
+   - Static JSON Schema (`./bom/schema.json`), zero-dependency validator, CSV / Markdown / IFC4 cost schedule exporters, and a relational catalog projection for PostgreSQL.
+
+### Caller-Injected Parts and Soft Supersession
+
+I built Layer 4 so an external estimate or procurement workflow can own part identity instead of the trade plugins minting their own:
+
+- **Caller part IDs and chosen products.** Pass `injectedParts: CallerInjectedPart[]` to `mergePascalBoms`, or to any trade plugin builder via its trailing `bomOptions` argument. Each caller `partId` is preserved verbatim as `partRef.externalPartId` and `partRef.canonicalPartId`, and the chosen `product` replaces the plugin's default SKU, name, and pricing. Caller-quoted prices are treated as firm and are not rescaled by `regionCostFactor` or `laborRateByTradeUsd`.
+- **Strict 1:1 binding.** Every selector must match (`nodeIds`, `sku`, `dedupeKey`, `costScope`, `trade`, `category`, `csiMasterFormat`), blank selectors never match, and each `partId` binds to at most one line unless `allowMultipleMatches: true`.
+- **Removed parts are superseded, never deleted.** Pass `previousDocument` (and optionally `supersededAt`). Any part that drops out of the active BOM moves to `supersededLines` with `temporal.status: 'superseded'`, `temporal.validTo`, and `provenance.supersededAt`, plus `supersededByLineId` when a new line took its place.
+
+```ts
+import { mergePascalBoms } from '@kruschdev/pascal-mep-kernel/bom'
+
+const rev2 = mergePascalBoms(fragments, {
+  previousDocument: rev1,
+  injectedParts: [
+    {
+      partId: 'est-0042',
+      match: { sku: 'PLB-WATER-CLOSET-ROUGH-IN-TRIM', costScope: 'rough-in' },
+      product: { sku: 'TOTO-MS854114E', name: 'TOTO Ultramax II', unitMaterialUsd: 640 },
+    },
+  ],
+})
+```
+
+> Most trade plugins emit aggregated takeoff lines without per-node `nodeIds` (only the catalog plugin carries them today), so match those lines on their deterministic trade `sku` plus `costScope`, or on `category` / `csiMasterFormat`.
+
 ## Installation and Subpath Exports
 
 ```bash
@@ -70,10 +99,12 @@ The published npm tarball (`88 KB`) ships precompiled pure ESM + `.d.ts` with ze
 | `@kruschdev/pascal-mep-kernel/anatomy` | `compileBuildingAnatomy`, roof shell, openings, concave footprints, `TradeOccupancyGrid` | Pure TypeScript |
 | `@kruschdev/pascal-mep-kernel/router` | `compileLegalCavityGraph`, `routeInLegalCavities`, gravity/vent/orthogonal/cavity modes | Pure TypeScript |
 | `@kruschdev/pascal-mep-kernel/rules` | `DeclarativeRule` schema, `validateRuleTable`, `filterLegalCandidates`, `evaluateDeclarativeRules` | Pure TypeScript |
+| `@kruschdev/pascal-mep-kernel/bom` | `createBomLine`, `mergePascalBoms`, `applyCallerInjectedParts`, `reconcileSupersededParts`, validator, exporters, catalog projection | Pure TypeScript |
 
 ## Corpus and Suite Verification
 
-- **Unit Tests**: `224 / 224` kernel tests (`150,651` assertions across `17` test files) and `713 / 713` tests across the full 7-repo stack (`173,747` assertions, `0` failures).
+- **Unit Tests**: `237 / 237` kernel tests (`150,870` assertions across `18` test files) and `834 / 834` tests across the 7 trade plugins.
+- **Caller-Injected Parts**: verified end-to-end across all 7 trade plugins on 6 fully stamped houses (1:1 binding, zero-change identity when omitted, valid merged documents, and timestamped supersession of removed caller parts).
 - **Boundary Purity**: `5 / 5` kernel subpaths verified 100% framework-free and zero-dependency (`34 / 34` entry boundary gates across the full stack).
 - **Real-World Corpus**: Audited across `246` real public Pascal buildings (`145 / 246` completely `0/0/0/0` clean across all four trades, `PLB 245/246`, `HVC 222/246`, `ELC 198/246`, `STR 167/246`, `0` crashes, `0` NaN geometry outputs).
 
