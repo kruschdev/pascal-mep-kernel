@@ -658,5 +658,208 @@ describe('@kruschdev/pascal-mep-kernel/bom (Layer 4)', () => {
     expect(sqlDataOnly).not.toContain('CREATE TABLE')
     expect(sqlDataOnly).toContain('BEGIN;')
     expect(sqlDataOnly).toContain('INSERT INTO pascal_catalog_parts')
+    expect(sqlDataOnly).toContain('valid_from = EXCLUDED.valid_from')
+  })
+
+  test('Round 3 convergence regressions (multi-validFrom prices, strict ISO/plain-object, 4D scrubber, unit-safe dedupe, multi-hit node, #2 supersededByLineId)', () => {
+    // 1. Multi-validFrom price versions on same partId + 3-decimal quantityShare
+    const baseLine = createBomLine({
+      sourcePlugin: 'pascal-plugin-catalog',
+      trade: 'fixtures',
+      category: 'Fixtures',
+      costScope: 'finish-sku',
+      csiMasterFormat: '22 41 13',
+      sku: 'KOH-K3999',
+      name: 'Toilet',
+      quantity: 1,
+      unit: 'ea',
+      unitMaterialUsd: 250,
+      nodeIds: ['n1', 'n2', 'n3'],
+      temporal: { validFrom: '2026-01-01T00:00:00.000Z' },
+    })
+    const secondPriceLine = createBomLine({
+      sourcePlugin: 'pascal-plugin-catalog',
+      trade: 'fixtures',
+      category: 'Fixtures',
+      costScope: 'finish-sku',
+      csiMasterFormat: '22 41 13',
+      sku: 'KOH-K3999',
+      name: 'Toilet',
+      quantity: 1,
+      unit: 'ea',
+      unitMaterialUsd: 275,
+      nodeIds: ['n4'],
+      temporal: { validFrom: '2026-02-01T00:00:00.000Z' },
+    })
+    const multiPriceDoc = mergePascalBoms([
+      { plugin: 'pascal-plugin-catalog', laborIncluded: false, lines: [baseLine, secondPriceLine] },
+    ])
+    const proj = projectSceneToCatalogTables(multiPriceDoc, {})
+    expect(proj.priceVersions.length).toBe(2)
+    expect(proj.instances.find((i) => i.nodeId === 'n1')?.quantityShare).toBe(0.333)
+
+    // 2. validatePascalBomDocument rejects arrays for objects, non-ISO timestamps, and rollover dates (Feb 31)
+    expect(validatePascalBomDocument({ ...multiPriceDoc, generatedAt: '1' }).valid).toBe(false)
+    expect(validatePascalBomDocument({ ...multiPriceDoc, generatedAt: '2026-02-31T00:00:00Z' }).valid).toBe(false)
+    expect(validatePascalBomDocument({ ...multiPriceDoc, pricingContext: [] as any }).valid).toBe(false)
+    expect(migratePascalBomDocument({ ...multiPriceDoc, pricingContext: ['bad'] as any }).ok).toBe(false)
+
+    // 3. 4D scrubber respects effStart/effEnd when scrubbing backwards or when actualStartDay slips past plannedEndDay
+    const lateLine = createBomLine({
+      sourcePlugin: 'pascal-plugin-structural',
+      trade: 'structural',
+      category: 'Framing',
+      costScope: 'assembly',
+      csiMasterFormat: '06 11 00',
+      sku: 'STR-LATE',
+      name: 'Late Beam',
+      quantity: 1,
+      unit: 'ea',
+      unitMaterialUsd: 1000,
+      temporal: {
+        plannedStartDay: 10,
+        plannedEndDay: 20,
+        actualStartDay: 25,
+        status: 'planned',
+      },
+    })
+    const doneLine = createBomLine({
+      sourcePlugin: 'pascal-plugin-structural',
+      trade: 'structural',
+      category: 'Framing',
+      costScope: 'assembly',
+      csiMasterFormat: '06 11 00',
+      sku: 'STR-DONE',
+      name: 'Installed Post',
+      quantity: 1,
+      unit: 'ea',
+      unitMaterialUsd: 500,
+      temporal: {
+        plannedStartDay: 10,
+        plannedEndDay: 20,
+        actualStartDay: 10,
+        actualEndDay: 20,
+        status: 'installed',
+      },
+    })
+    const schedDoc = mergePascalBoms([
+      { plugin: 'pascal-plugin-structural', laborIncluded: false, lines: [lateLine, doneLine] },
+    ])
+    const slice0 = sliceBomAtDay(schedDoc, 0)
+    expect(slice0.installedLines.length).toBe(0)
+    expect(slice0.earnedDirectUsd).toBe(0)
+    const slice22 = sliceBomAtDay(schedDoc, 22)
+    expect(slice22.installedLines.map((l) => l.identity.sku)).toEqual(['STR-DONE'])
+    expect(build4dSchedule(schedDoc).totalDurationDays).toBe(35)
+
+    // 4. normalizeBomUnit & 8-digit CSI MasterFormat Level 4
+    expect(normalizeBomUnit('baseboard lf').unit).toBe('lf')
+    expect(normalizeBomUnit('10 ft pipe').unit).toBe('stick')
+    expect(normalizeBomUnit('sqft/gal').unit).toBe('gal')
+    expect(normalizeCsiMasterFormat('26 05 19.16')).toMatchObject({
+      csiMasterFormat: '26 05 19',
+      wasValid: true,
+    })
+
+    // 5. Unit-safe dedupe, multi-hit node quota, and disambiguated #2 supersededByLineId
+    const unitMismatchDoc = mergePascalBoms([
+      {
+        plugin: 'pascal-plugin-catalog',
+        laborIncluded: false,
+        lines: [
+          createBomLine({
+            sourcePlugin: 'pascal-plugin-catalog',
+            trade: 'surfaces',
+            category: 'Tile',
+            costScope: 'finish-sku',
+            csiMasterFormat: '09 30 00',
+            sku: 'TILE-EA',
+            name: 'Individual Tile',
+            quantity: 100,
+            unit: 'ea',
+            unitMaterialUsd: 2,
+            dedupeKey: 'tile-floor',
+          }),
+        ],
+      },
+      {
+        plugin: 'pascal-plugin-surfaces',
+        laborIncluded: true,
+        lines: [
+          createBomLine({
+            sourcePlugin: 'pascal-plugin-surfaces',
+            trade: 'surfaces',
+            category: 'Tile',
+            costScope: 'allowance',
+            csiMasterFormat: '09 30 00',
+            sku: 'SURF-TILE',
+            name: 'Tile Allowance',
+            quantity: 100,
+            unit: 'sf',
+            unitMaterialUsd: 8,
+            dedupeKey: 'tile-floor',
+          }),
+        ],
+      },
+    ])
+    expect(unitMismatchDoc.supersededLines.length).toBe(0)
+
+    const multiHitDoc = mergePascalBoms([
+      {
+        plugin: 'pascal-plugin-catalog',
+        laborIncluded: false,
+        lines: [
+          createBomLine({
+            sourcePlugin: 'pascal-plugin-catalog',
+            trade: 'fixtures',
+            category: 'Sconces',
+            costScope: 'finish-sku',
+            csiMasterFormat: '26 51 00',
+            sku: 'SCONCE-A',
+            name: 'Sconce A',
+            quantity: 1,
+            unit: 'ea',
+            unitMaterialUsd: 100,
+            nodeIds: ['wall-1'],
+          }),
+          createBomLine({
+            sourcePlugin: 'pascal-plugin-catalog',
+            trade: 'fixtures',
+            category: 'Sconces',
+            costScope: 'finish-sku',
+            csiMasterFormat: '26 51 00',
+            sku: 'SCONCE-A',
+            name: 'Sconce A Brass',
+            quantity: 1,
+            unit: 'ea',
+            unitMaterialUsd: 150,
+            nodeIds: ['wall-1'],
+          }),
+        ],
+      },
+      {
+        plugin: 'pascal-plugin-electrical',
+        laborIncluded: true,
+        lines: [
+          createBomLine({
+            sourcePlugin: 'pascal-plugin-electrical',
+            trade: 'electrical',
+            category: 'light-fixtures',
+            costScope: 'allowance',
+            csiMasterFormat: '26 51 00',
+            sku: 'ELC-SCONCE',
+            name: 'Sconce Allowance',
+            quantity: 2,
+            unit: 'ea',
+            unitMaterialUsd: 90,
+            nodeIds: ['wall-1'],
+          }),
+        ],
+      },
+    ])
+    expect(multiHitDoc.supersededLines.length).toBe(1)
+    expect(multiHitDoc.supersededLines[0]?.cost.quantity).toBe(2)
+    const activeIds = new Set(multiHitDoc.lines.map((l) => l.lineId))
+    expect(activeIds.has(multiHitDoc.supersededLines[0]!.provenance.supersededByLineId!)).toBe(true)
   })
 })

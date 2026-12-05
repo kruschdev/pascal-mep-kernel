@@ -81,6 +81,7 @@ export const UNIFORMAT_TITLES: Readonly<Record<string, string>> = {
   Z1000: 'General & Unclassified',
 }
 
+const VALID_CSI_8_RE = /^(\d{2})\s*(\d{2})\s*(\d{2})\s*(\d{2})$/
 const VALID_CSI_RE = /^(\d{2})\s*(\d{2})\s*(\d{2})$/
 const PARTIAL_CSI_4_RE = /^(\d{2})\s*(\d{2})$/
 const PARTIAL_CSI_2_RE = /^(\d{2})$/
@@ -95,8 +96,12 @@ export function normalizeCsiMasterFormat(raw?: string): {
   let code = '00 00 00'
   let wasValid = false
 
-  const m6 = VALID_CSI_RE.exec(cleaned)
-  if (m6) {
+  const m8 = VALID_CSI_8_RE.exec(cleaned)
+  const m6 = m8 ? null : VALID_CSI_RE.exec(cleaned)
+  if (m8) {
+    code = `${m8[1]} ${m8[2]} ${m8[3]}`
+    wasValid = code !== '00 00 00'
+  } else if (m6) {
     code = `${m6[1]} ${m6[2]} ${m6[3]}`
     wasValid = code !== '00 00 00'
   } else {
@@ -422,18 +427,19 @@ export function normalizeBomUnit(
   }
 
   // Stock-sized compound units from MEP plugins (e.g., "stick (10ft)", "25 ft coil", "100 ft roll", "5 ft section")
-  if (lower.includes('coil')) return { unit: 'coil', unitLabel: label || cleaned }
-  if (lower.includes('roll')) return { unit: 'roll', unitLabel: label || cleaned }
-  if (lower.includes('stick') || lower.includes('pipe') || lower.includes('section')) {
+  if (/\bcoil\b/.test(lower)) return { unit: 'coil', unitLabel: label || cleaned }
+  if (/\broll\b/.test(lower)) return { unit: 'roll', unitLabel: label || cleaned }
+  if (/\b(?:stick|section|joint)\b/.test(lower) || /\b\d+\s*(?:ft|')?\s*pipe\b/.test(lower)) {
     return { unit: 'stick', unitLabel: label || cleaned }
   }
-  if (lower.includes('bag')) return { unit: 'bag', unitLabel: label || cleaned }
-  if (lower.includes('box') || lower.includes('carton') || lower.includes('case')) {
-    return { unit: 'box', unitLabel: label || cleaned }
+  if (/\bbag\b/.test(lower)) return { unit: 'bag', unitLabel: label || cleaned }
+  if (/\b(?:box|carton|case)\b/.test(lower)) return { unit: 'box', unitLabel: label || cleaned }
+  if (/\bsheet\b/.test(lower) || (/\bboard\b/.test(lower) && !/\b(?:lf|ft|baseboard|panelboard)\b/.test(lower))) {
+    return { unit: 'sheet', unitLabel: label || cleaned }
   }
-  if (lower.includes('sheet') || lower.includes('board')) return { unit: 'sheet', unitLabel: label || cleaned }
-  if (lower.includes('bundle')) return { unit: 'bundle', unitLabel: label || cleaned }
-  if (lower.includes('panel')) return { unit: 'panel', unitLabel: label || cleaned }
+  if (/\bbundle\b/.test(lower)) return { unit: 'bundle', unitLabel: label || cleaned }
+  if (/\bpanel\b/.test(lower) && !/\bpanelboard\b/.test(lower)) return { unit: 'panel', unitLabel: label || cleaned }
+  if (/\bgal(?:lon)?s?\b/.test(lower) || lower.includes('/gal')) return { unit: 'gal', unitLabel: label || cleaned }
   if (lower.includes('cu ft') || lower.includes('cu. ft') || lower.includes('cuft') || lower.includes('cubic ft')) {
     return { unit: 'cf', unitLabel: label || cleaned }
   }
@@ -446,9 +452,8 @@ export function normalizeBomUnit(
   if (lower.includes('sq yd') || lower.includes('sq. yd') || lower.includes('sqyd')) {
     return { unit: 'sy', unitLabel: label || cleaned }
   }
-  if (lower.includes('gal')) return { unit: 'gal', unitLabel: label || cleaned }
-  if (lower.includes('lb')) return { unit: 'lb', unitLabel: label || cleaned }
-  if (lower.includes('ft')) return { unit: 'lf', unitLabel: label || cleaned }
+  if (/\blbs?\b/.test(lower)) return { unit: 'lb', unitLabel: label || cleaned }
+  if (/\b(?:lf|ft)\b/.test(lower)) return { unit: 'lf', unitLabel: label || cleaned }
 
   const fallbackLabel = label || (cleaned || undefined)
   return fallbackLabel ? { unit: 'ea', unitLabel: fallbackLabel } : { unit: 'ea' }

@@ -145,16 +145,18 @@ export function projectSceneToCatalogTables(
     }
 
     const t = line.temporal ?? inferBomTemporalMetadata(line.classification, line.provenance.costScope)
+    const effectiveValidFrom = t.validFrom ?? validFrom
+    const priceKey = `${partId}::${effectiveValidFrom}`
 
-    if (!priceMap.has(partId)) {
-      priceMap.set(partId, {
+    if (!priceMap.has(priceKey)) {
+      priceMap.set(priceKey, {
         partId,
         unitMaterialUsd: line.cost.unitMaterialUsd,
         laborHoursPerUnit: line.cost.laborHoursPerUnit,
         laborRateUsd: line.cost.laborRateUsd,
         unitEquipmentUsd: line.cost.unitEquipmentUsd,
         leadTimeDays: t.leadTimeDays,
-        validFrom: t.validFrom ?? validFrom,
+        validFrom: effectiveValidFrom,
         validTo: t.validTo ?? null,
       })
     }
@@ -189,7 +191,7 @@ export function projectSceneToCatalogTables(
     for (let i = 0; i < uniqueNodeIds.length; i++) {
       const nodeId = uniqueNodeIds[i]!
       const weight = nodeCounts.get(nodeId) ?? 1
-      const qtyShare = round2((line.cost.quantity * weight) / totalWeight)
+      const qtyShare = Math.round(((line.cost.quantity * weight) / totalWeight) * 1000) / 1000
       const node = options.nodes?.[nodeId]
       const room =
         (typeof node?.roomName === 'string' && node.roomName.trim()) ||
@@ -226,7 +228,9 @@ export function projectSceneToCatalogTables(
     revisionId,
     generatedAt: doc.generatedAt,
     parts: [...partsMap.values()].sort((a, b) => a.partId.localeCompare(b.partId)),
-    priceVersions: [...priceMap.values()].sort((a, b) => a.partId.localeCompare(b.partId)),
+    priceVersions: [...priceMap.values()].sort(
+      (a, b) => a.partId.localeCompare(b.partId) || a.validFrom.localeCompare(b.validFrom),
+    ),
     equivalences: [...equivMap.values()].sort((a, b) => a.ontologyConcept.localeCompare(b.ontologyConcept)),
     instances,
   }
@@ -364,7 +368,7 @@ export function exportCatalogToPostgresSql(
 
   for (const inst of proj.instances) {
     out.push(
-      `INSERT INTO pascal_scene_instances (instance_key, scene_id, revision_id, node_id, part_id, line_id, trade, level_name, room_name, phase_id, planned_start_day, planned_end_day, order_by_day, status, quantity_share, valid_from, valid_to) VALUES (${sqlStr(inst.instanceKey)}, ${sqlStr(inst.sceneId)}, ${sqlStr(inst.revisionId)}, ${sqlStr(inst.nodeId)}, ${sqlStr(inst.partId)}, ${sqlStr(inst.lineId)}, ${sqlStr(inst.trade)}, ${sqlStr(inst.level)}, ${sqlStr(inst.room)}, ${sqlStr(inst.phaseId)}, ${sqlInt(inst.plannedStartDay, 'planned_start_day')}, ${sqlInt(inst.plannedEndDay, 'planned_end_day')}, ${sqlInt(inst.orderByDay, 'order_by_day')}, ${sqlStr(inst.status)}, ${sqlNum(inst.quantityShare, 3, 'quantity_share')}, ${sqlStr(inst.validFrom)}, ${sqlStr(inst.validTo)}) ON CONFLICT (instance_key) DO UPDATE SET part_id = EXCLUDED.part_id, trade = EXCLUDED.trade, level_name = EXCLUDED.level_name, room_name = EXCLUDED.room_name, phase_id = EXCLUDED.phase_id, planned_start_day = EXCLUDED.planned_start_day, planned_end_day = EXCLUDED.planned_end_day, order_by_day = EXCLUDED.order_by_day, status = EXCLUDED.status, quantity_share = EXCLUDED.quantity_share, valid_to = EXCLUDED.valid_to;`,
+      `INSERT INTO pascal_scene_instances (instance_key, scene_id, revision_id, node_id, part_id, line_id, trade, level_name, room_name, phase_id, planned_start_day, planned_end_day, order_by_day, status, quantity_share, valid_from, valid_to) VALUES (${sqlStr(inst.instanceKey)}, ${sqlStr(inst.sceneId)}, ${sqlStr(inst.revisionId)}, ${sqlStr(inst.nodeId)}, ${sqlStr(inst.partId)}, ${sqlStr(inst.lineId)}, ${sqlStr(inst.trade)}, ${sqlStr(inst.level)}, ${sqlStr(inst.room)}, ${sqlStr(inst.phaseId)}, ${sqlInt(inst.plannedStartDay, 'planned_start_day')}, ${sqlInt(inst.plannedEndDay, 'planned_end_day')}, ${sqlInt(inst.orderByDay, 'order_by_day')}, ${sqlStr(inst.status)}, ${sqlNum(inst.quantityShare, 3, 'quantity_share')}, ${sqlStr(inst.validFrom)}, ${sqlStr(inst.validTo)}) ON CONFLICT (instance_key) DO UPDATE SET part_id = EXCLUDED.part_id, trade = EXCLUDED.trade, level_name = EXCLUDED.level_name, room_name = EXCLUDED.room_name, phase_id = EXCLUDED.phase_id, planned_start_day = EXCLUDED.planned_start_day, planned_end_day = EXCLUDED.planned_end_day, order_by_day = EXCLUDED.order_by_day, status = EXCLUDED.status, quantity_share = EXCLUDED.quantity_share, valid_from = EXCLUDED.valid_from, valid_to = EXCLUDED.valid_to;`,
     )
   }
 

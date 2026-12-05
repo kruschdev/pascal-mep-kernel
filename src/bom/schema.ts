@@ -55,7 +55,7 @@ export function parseBomSchemaVersion(raw: unknown): ParsedBomSchemaVersion | nu
  * Forward/backward compatibility policy:
  * - Major version must equal `PASCAL_BOM_SCHEMA_MAJOR` (`1`).
  * - Any `1.x` minor version is accepted by default (additive-only minor guarantee);
- *   pass `strictMinorVersion: true` to require exact `pascal-bom/1.0`.
+ *   pass `strictMinorVersion: true` to require exact `PASCAL_BOM_SCHEMA_VERSION` (`pascal-bom/1.1`).
  */
 export function isCompatibleBomSchemaVersion(
   raw: unknown,
@@ -361,13 +361,45 @@ export const PASCAL_BOM_JSON_SCHEMA = {
 } as const
 
 export interface BomValidationOptions {
-  /** Require exact `pascal-bom/1.0` instead of any compatible `pascal-bom/1.x` (default: false). */
+  /** Require exact `PASCAL_BOM_SCHEMA_VERSION` (`pascal-bom/1.1`) instead of any compatible `pascal-bom/1.x` (default: false). */
   readonly strictMinorVersion?: boolean
 }
 
 export interface BomValidationResult {
   readonly valid: boolean
   readonly errors: readonly string[]
+}
+
+const ISO_8601_DATETIME_RE =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(Z|[+-]\d{2}:\d{2})$/
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v)
+}
+
+function isValidIsoTimestamp(v: unknown): v is string {
+  if (typeof v !== 'string') return false
+  const m = ISO_8601_DATETIME_RE.exec(v)
+  if (!m) return false
+  const year = Number(m[1])
+  const month = Number(m[2])
+  const day = Number(m[3])
+  const hour = Number(m[4])
+  const min = Number(m[5])
+  const sec = Number(m[6])
+  const tz = m[7]!
+  if (month < 1 || month > 12 || day < 1 || hour > 23 || min > 59 || sec > 59) return false
+  if (tz !== 'Z') {
+    const [oh, om] = tz.slice(1).split(':').map(Number)
+    if ((oh ?? 99) > 23 || (om ?? 99) > 59) return false
+  }
+  const utcCheck = new Date(Date.UTC(year, month - 1, day))
+  return (
+    utcCheck.getUTCFullYear() === year &&
+    utcCheck.getUTCMonth() === month - 1 &&
+    utcCheck.getUTCDate() === day &&
+    !Number.isNaN(Date.parse(v))
+  )
 }
 
 function isFiniteNonNeg(v: unknown): v is number {
@@ -387,7 +419,7 @@ export function validatePascalBomDocument(
   options: BomValidationOptions = {},
 ): BomValidationResult {
   const errors: string[] = []
-  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+  if (!isPlainObject(value)) {
     return { valid: false, errors: ['Document must be a non-null object.'] }
   }
   const doc = value as Partial<PascalBomDocument>
@@ -399,19 +431,21 @@ export function validatePascalBomDocument(
         : `schemaVersion must be compatible with "pascal-bom/${PASCAL_BOM_SCHEMA_MAJOR}.x" (got ${String(doc.schemaVersion)}).`,
     )
   }
-  if (
-    typeof doc.generatedAt !== 'string' ||
-    doc.generatedAt.trim().length === 0 ||
-    /[\r\n\0]/.test(doc.generatedAt) ||
-    Number.isNaN(Date.parse(doc.generatedAt))
-  ) {
+  if (!isValidIsoTimestamp(doc.generatedAt)) {
     errors.push('generatedAt must be a valid single-line ISO-8601 timestamp string.')
+  }
+  if (doc.project !== undefined) {
+    if (!isPlainObject(doc.project)) {
+      errors.push('project must be an object.')
+    } else if (doc.project.projectStartIso !== undefined && !isValidIsoTimestamp(doc.project.projectStartIso)) {
+      errors.push('project.projectStartIso must be a valid ISO-8601 timestamp string.')
+    }
   }
   if (typeof doc.disclaimer !== 'string') {
     errors.push('disclaimer must be a string.')
   }
 
-  if (!doc.pricingContext || typeof doc.pricingContext !== 'object') {
+  if (!isPlainObject(doc.pricingContext)) {
     errors.push('pricingContext must be an object.')
   } else {
     const pc = doc.pricingContext
@@ -433,7 +467,7 @@ export function validatePascalBomDocument(
     errors.push('pluginsIncluded must be an array.')
   } else {
     doc.pluginsIncluded.forEach((p, idx) => {
-      if (!p || typeof p !== 'object') {
+      if (!isPlainObject(p)) {
         errors.push(`pluginsIncluded[${idx}] must be an object.`)
         return
       }
@@ -443,7 +477,7 @@ export function validatePascalBomDocument(
       if (typeof p.laborIncluded !== 'boolean') {
         errors.push(`pluginsIncluded[${idx}].laborIncluded must be a boolean.`)
       }
-      if (!Number.isInteger(p.lineCount) || p.lineCount < 0) {
+      if (!Number.isInteger(p.lineCount) || (p.lineCount as number) < 0) {
         errors.push(`pluginsIncluded[${idx}].lineCount must be a non-negative integer.`)
       }
     })
@@ -455,7 +489,7 @@ export function validatePascalBomDocument(
     errors.push('diagnostics must be an array.')
   } else {
     doc.diagnostics.forEach((d, idx) => {
-      if (!d || typeof d !== 'object') {
+      if (!isPlainObject(d)) {
         errors.push(`diagnostics[${idx}] must be an object.`)
         return
       }
@@ -474,7 +508,7 @@ export function validatePascalBomDocument(
     })
   }
 
-  if (!doc.summary || typeof doc.summary !== 'object') {
+  if (!isPlainObject(doc.summary)) {
     errors.push('summary must be an object.')
   } else {
     const s = doc.summary
@@ -509,11 +543,11 @@ export function validatePascalBomDocument(
         return
       }
       arr.forEach((b, idx) => {
-        if (!b || typeof b !== 'object') {
+        if (!isPlainObject(b)) {
           errors.push(`summary.${name}[${idx}] must be an object.`)
           return
         }
-        const rec = b as Record<string, unknown>
+        const rec = b
         if (typeof rec.key !== 'string' || !rec.key) errors.push(`summary.${name}[${idx}].key must be non-empty.`)
         if (typeof rec.label !== 'string' || !rec.label) errors.push(`summary.${name}[${idx}].label must be non-empty.`)
         if (!Number.isInteger(rec.lineCount) || (rec.lineCount as number) < 0) {
@@ -550,14 +584,14 @@ export function validatePascalBomDocument(
   }
 
   const checkLine = (line: unknown, label: string) => {
-    if (!line || typeof line !== 'object') {
+    if (!isPlainObject(line)) {
       errors.push(`${label} must be an object.`)
       return
     }
-    const l = line as Record<string, unknown>
+    const l = line
     if (typeof l.lineId !== 'string' || !l.lineId) errors.push(`${label}.lineId must be a non-empty string.`)
-    const cls = l.classification as Record<string, unknown> | undefined
-    if (!cls || typeof cls !== 'object') {
+    const cls = l.classification
+    if (!isPlainObject(cls)) {
       errors.push(`${label}.classification is required.`)
     } else {
       if (typeof cls.csiMasterFormat !== 'string' || !CSI_6_DIGIT_RE.test(cls.csiMasterFormat)) {
@@ -579,12 +613,12 @@ export function validatePascalBomDocument(
         errors.push(`${label}.classification.category must be a non-empty string.`)
       }
     }
-    const id = l.identity as Record<string, unknown> | undefined
-    if (!id || typeof id.sku !== 'string' || !id.sku || typeof id.name !== 'string' || !id.name) {
+    const id = l.identity
+    if (!isPlainObject(id) || typeof id.sku !== 'string' || !id.sku || typeof id.name !== 'string' || !id.name) {
       errors.push(`${label}.identity must include non-empty sku and name.`)
     }
-    const cost = l.cost as Record<string, unknown> | undefined
-    if (!cost || typeof cost !== 'object') {
+    const cost = l.cost
+    if (!isPlainObject(cost)) {
       errors.push(`${label}.cost is required.`)
     } else {
       const numericCostFields = [
@@ -610,8 +644,8 @@ export function validatePascalBomDocument(
         errors.push(`${label}.cost.unit invalid: ${String(cost.unit)}.`)
       }
     }
-    const prov = l.provenance as Record<string, unknown> | undefined
-    if (!prov || typeof prov !== 'object') {
+    const prov = l.provenance
+    if (!isPlainObject(prov)) {
       errors.push(`${label}.provenance is required.`)
     } else {
       if (typeof prov.sourcePlugin !== 'string' || !PLUGIN_SET.has(prov.sourcePlugin)) {
@@ -625,10 +659,10 @@ export function validatePascalBomDocument(
       if (!isStringArray(prov.rooms)) errors.push(`${label}.provenance.rooms must be a string[].`)
     }
     if (l.temporal !== undefined) {
-      if (!l.temporal || typeof l.temporal !== 'object' || Array.isArray(l.temporal)) {
+      if (!isPlainObject(l.temporal)) {
         errors.push(`${label}.temporal must be an object.`)
       } else {
-        const tm = l.temporal as Record<string, unknown>
+        const tm = l.temporal
         if (typeof tm.phaseId !== 'string' || !PHASE_SET.has(tm.phaseId)) {
           errors.push(`${label}.temporal.phaseId invalid: ${String(tm.phaseId)}.`)
         }
@@ -653,13 +687,19 @@ export function validatePascalBomDocument(
         if (typeof tm.status !== 'string' || !STATUS_SET.has(tm.status)) {
           errors.push(`${label}.temporal.status invalid: ${String(tm.status)}.`)
         }
+        if (tm.validFrom !== undefined && !isValidIsoTimestamp(tm.validFrom)) {
+          errors.push(`${label}.temporal.validFrom must be a valid ISO-8601 timestamp string.`)
+        }
+        if (tm.validTo !== undefined && !isValidIsoTimestamp(tm.validTo)) {
+          errors.push(`${label}.temporal.validTo must be a valid ISO-8601 timestamp string.`)
+        }
       }
     }
     if (l.partRef !== undefined) {
-      if (!l.partRef || typeof l.partRef !== 'object' || Array.isArray(l.partRef)) {
+      if (!isPlainObject(l.partRef)) {
         errors.push(`${label}.partRef must be an object.`)
       } else {
-        const pr = l.partRef as Record<string, unknown>
+        const pr = l.partRef
         if (typeof pr.canonicalPartId !== 'string' || !pr.canonicalPartId) {
           errors.push(`${label}.partRef.canonicalPartId must be a non-empty string.`)
         }
@@ -734,9 +774,13 @@ export function migratePascalBomDocument(raw: unknown): BomMigrationResult {
   }
 
   const notes: string[] = []
-  const pcRaw = (obj.pricingContext && typeof obj.pricingContext === 'object'
-    ? obj.pricingContext
-    : {}) as Record<string, unknown>
+  if (obj.pricingContext !== undefined && !isPlainObject(obj.pricingContext)) {
+    return { ok: false, errors: ['pricingContext must be a plain JSON object.'] }
+  }
+  if (obj.summary !== undefined && !isPlainObject(obj.summary)) {
+    return { ok: false, errors: ['summary must be a plain JSON object.'] }
+  }
+  const pcRaw = (isPlainObject(obj.pricingContext) ? obj.pricingContext : {}) as Record<string, unknown>
 
   const normalizedPc: Record<string, unknown> = {
     ...pcRaw,
@@ -756,7 +800,7 @@ export function migratePascalBomDocument(raw: unknown): BomMigrationResult {
   const diagnostics = Array.isArray(obj.diagnostics) ? obj.diagnostics : []
   if (!Array.isArray(obj.diagnostics)) notes.push('Initialized missing diagnostics to [].')
 
-  const summaryRaw = (obj.summary && typeof obj.summary === 'object' ? obj.summary : {}) as Record<string, unknown>
+  const summaryRaw = (isPlainObject(obj.summary) ? obj.summary : {}) as Record<string, unknown>
   const normalizedSummary: Record<string, unknown> = {
     ...summaryRaw,
     supersededLineCount:

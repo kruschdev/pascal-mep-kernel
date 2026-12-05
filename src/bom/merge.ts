@@ -86,8 +86,9 @@ export function createBomLine(input: PascalBomLineInput): PascalBomLine {
     retailCategory: input.retailCategory,
   })
 
-  const sku = (input.sku ?? '').trim() || slugifyBomSku(input.trade.slice(0, 3), input.name)
-  const name = (input.name ?? '').trim() || sku
+  const cleanName = (input.name ?? '').trim()
+  const sku = (input.sku ?? '').trim() || slugifyBomSku(String(input.trade ?? '').slice(0, 3), cleanName)
+  const name = cleanName || sku
 
   // Compute material costs cleanly (accept either unit or extended)
   let unitMaterialUsd: number
@@ -262,7 +263,11 @@ function applyPricingContextToLine(line: PascalBomLine, ctx: BomPricingContext):
     ? round2(qty * unitMaterialUsd)
     : round2(line.cost.extendedMaterialUsd * ctx.regionCostFactor)
 
-  const tradeRateOverride = ctx.laborRateByTradeUsd?.[line.classification.trade]
+  const tradeRates = ctx.laborRateByTradeUsd
+  const tradeRateOverride =
+    tradeRates && Object.prototype.hasOwnProperty.call(tradeRates, line.classification.trade)
+      ? tradeRates[line.classification.trade]
+      : undefined
   const hasTradeOverride =
     typeof tradeRateOverride === 'number' && Number.isFinite(tradeRateOverride) && tradeRateOverride >= 0
   const effectiveLaborRate = hasTradeOverride
@@ -421,6 +426,7 @@ export function mergePascalBoms(
   // Stage 2: Scope-aware cross-plugin deduplication (`finish-sku` supersedes `allowance` material)
   const activeLines: PascalBomLine[] = []
   const supersededLines: PascalBomLine[] = []
+  const supersededByRef = new WeakMap<PascalBomLine, PascalBomLine>()
 
   if (dedupePolicy === 'none') {
     activeLines.push(...rawLines)
@@ -473,17 +479,20 @@ export function mergePascalBoms(
       let totalCoveredQty = 0
       const matchedNodeIds: string[] = []
       const supersedingSkus: string[] = []
+      let firstSupersedingLineRef: PascalBomLine | undefined
       let firstSupersedingLineId: string | undefined
       let firstReason: string | undefined
 
       const consumeFromEntry = (entry: FinishEntry, maxQty: number, reason: string) => {
         if (uncoveredQty <= 0 || entry.remainingQty <= 0 || maxQty <= 0) return
+        if (entry.line.cost.unit !== line.cost.unit) return
         const take = round3(Math.min(uncoveredQty, entry.remainingQty, maxQty))
         if (take <= 0) return
         entry.remainingQty = round3(entry.remainingQty - take)
         uncoveredQty = round3(uncoveredQty - take)
         totalCoveredQty = round3(totalCoveredQty + take)
         if (!firstSupersedingLineId) {
+          firstSupersedingLineRef = entry.line
           firstSupersedingLineId = entry.line.lineId
           firstReason = reason
         }
@@ -503,29 +512,44 @@ export function mergePascalBoms(
           ...(finishByPrimaryNodeId.get(id) ?? []),
           ...(finishByLinkedNodeId.get(id) ?? []).filter((e) => compatibleLinkedMatch(e.line, line)),
         ]
+        let nodeRemaining = qtyPerNode
         for (const entry of hits) {
+          if (uncoveredQty <= 0 || nodeRemaining <= 0) break
           if (entry.line.provenance.sourcePlugin === line.provenance.sourcePlugin || entry.remainingQty <= 0) continue
-          matchedNodeIds.push(id)
-          consumeFromEntry(entry, qtyPerNode, `Superseded by finish SKU ${entry.line.identity.sku} on node ${id}`)
-          break
+          const before = uncoveredQty
+          consumeFromEntry(entry, nodeRemaining, `Superseded by finish SKU ${entry.line.identity.sku} on node ${id}`)
+          const taken = round3(before - uncoveredQty)
+          if (taken > 0) {
+            nodeRemaining = round3(nodeRemaining - taken)
+            if (!matchedNodeIds.includes(id)) matchedNodeIds.push(id)
+          }
         }
       }
 
+      const primarySet = new Set(primaryIds)
+      const qtyPerLinkedNode = linkedIds.length > 0 ? line.cost.quantity / linkedIds.length : line.cost.quantity
       for (const id of linkedIds) {
         if (uncoveredQty <= 0) break
+        if (primarySet.has(id)) continue
         const hits = [
           ...(finishByPrimaryNodeId.get(id) ?? []),
           ...(finishByLinkedNodeId.get(id) ?? []).filter((e) => compatibleLinkedMatch(e.line, line)),
         ]
+        let nodeRemaining = qtyPerLinkedNode
         for (const entry of hits) {
+          if (uncoveredQty <= 0 || nodeRemaining <= 0) break
           if (entry.line.provenance.sourcePlugin === line.provenance.sourcePlugin || entry.remainingQty <= 0) continue
-          matchedNodeIds.push(id)
+          const before = uncoveredQty
           consumeFromEntry(
             entry,
-            linkedIds.length > 0 ? line.cost.quantity / linkedIds.length : line.cost.quantity,
+            nodeRemaining,
             `Superseded by finish SKU ${entry.line.identity.sku} on linked node ${id}`,
           )
-          break
+          const taken = round3(before - uncoveredQty)
+          if (taken > 0) {
+            nodeRemaining = round3(nodeRemaining - taken)
+            if (!matchedNodeIds.includes(id)) matchedNodeIds.push(id)
+          }
         }
       }
 
@@ -562,7 +586,7 @@ export function mergePascalBoms(
       const reason = firstReason ?? `Superseded by finish SKU ${supersedingSkus.join(', ')}`
 
       // 1. Archive the superseded material allowance for full auditability
-      supersededLines.push({
+      const archivedSuperseded: PascalBomLine = {
         ...line,
         cost: {
           ...line.cost,
@@ -580,7 +604,11 @@ export function mergePascalBoms(
           supersededByLineId: firstSupersedingLineId,
           supersededReason: reason,
         },
-      })
+      }
+      if (firstSupersedingLineRef) {
+        supersededByRef.set(archivedSuperseded, firstSupersedingLineRef)
+      }
+      supersededLines.push(archivedSuperseded)
 
       diagnostics.push({
         severity: 'info',
@@ -652,6 +680,7 @@ export function mergePascalBoms(
 
   // Stage 3: Bucket identical active lines deterministically
   const buckets = new Map<string, PascalBomLine>()
+  const bucketKeyByLineRef = new WeakMap<PascalBomLine, string>()
   for (const line of activeLines) {
     const key = [
       line.provenance.sourcePlugin,
@@ -664,6 +693,7 @@ export function mergePascalBoms(
       line.cost.laborRateUsd.toFixed(2),
       line.cost.unitEquipmentUsd.toFixed(2),
     ].join('::')
+    bucketKeyByLineRef.set(line, key)
 
     const existing = buckets.get(key)
     if (!existing) {
@@ -675,6 +705,21 @@ export function mergePascalBoms(
       const mergedLabor = round2(existing.cost.extendedLaborUsd + line.cost.extendedLaborUsd)
       const mergedEquip = round2(existing.cost.extendedEquipmentUsd + line.cost.extendedEquipmentUsd)
       const mergedTotal = round2(mergedMat + mergedLabor + mergedEquip)
+
+      const mergedNotes = dedupeStrings([
+        ...(existing.notes ? [existing.notes] : []),
+        ...(line.notes ? [line.notes] : []),
+      ]).join('; ')
+      const mergedEquivSkus = dedupeStrings([
+        ...(existing.partRef?.equivalentSkus ?? []),
+        ...(line.partRef?.equivalentSkus ?? []),
+      ])
+      const mergedPartRef = existing.partRef
+        ? {
+            ...existing.partRef,
+            ...(mergedEquivSkus.length > 0 ? { equivalentSkus: mergedEquivSkus } : {}),
+          }
+        : line.partRef
 
       buckets.set(key, {
         ...existing,
@@ -702,28 +747,59 @@ export function mergePascalBoms(
           levels: dedupeStrings([...existing.provenance.levels, ...line.provenance.levels]),
           rooms: dedupeStrings([...existing.provenance.rooms, ...line.provenance.rooms]),
         },
+        ...(mergedPartRef ? { partRef: mergedPartRef } : {}),
+        ...(mergedNotes ? { notes: mergedNotes } : {}),
       })
     }
   }
 
   const disambiguateLineIds = (arr: readonly PascalBomLine[]): PascalBomLine[] => {
+    const used = new Set<string>()
     const seen = new Map<string, number>()
     return arr.map((item) => {
-      const count = (seen.get(item.lineId) ?? 0) + 1
+      let candidate = item.lineId
+      let count = (seen.get(item.lineId) ?? 0) + 1
+      if (count > 1 || used.has(candidate)) {
+        while (used.has(`${item.lineId}#${count}`)) count += 1
+        candidate = `${item.lineId}#${count}`
+      }
       seen.set(item.lineId, count)
-      return count === 1 ? item : { ...item, lineId: `${item.lineId}#${count}` }
+      used.add(candidate)
+      return candidate === item.lineId ? item : { ...item, lineId: candidate }
     })
   }
 
-  const lines = disambiguateLineIds(
-    [...buckets.values()].sort(
-      (a, b) =>
-        a.classification.csiMasterFormat.localeCompare(b.classification.csiMasterFormat) ||
-        a.classification.trade.localeCompare(b.classification.trade) ||
-        a.identity.sku.localeCompare(b.identity.sku),
-    ),
+  const sortedEntries = [...buckets.entries()].sort(
+    ([, a], [, b]) =>
+      a.classification.csiMasterFormat.localeCompare(b.classification.csiMasterFormat) ||
+      a.classification.trade.localeCompare(b.classification.trade) ||
+      a.identity.sku.localeCompare(b.identity.sku),
   )
-  const uniqueSupersededLines = disambiguateLineIds(supersededLines)
+  const finalLineIdByBucketKey = new Map<string, string>()
+  const usedActiveIds = new Set<string>()
+  const seenActiveIds = new Map<string, number>()
+  const lines = sortedEntries.map(([bucketKey, item]) => {
+    let candidate = item.lineId
+    let count = (seenActiveIds.get(item.lineId) ?? 0) + 1
+    if (count > 1 || usedActiveIds.has(candidate)) {
+      while (usedActiveIds.has(`${item.lineId}#${count}`)) count += 1
+      candidate = `${item.lineId}#${count}`
+    }
+    seenActiveIds.set(item.lineId, count)
+    usedActiveIds.add(candidate)
+    const finalLine = candidate === item.lineId ? item : { ...item, lineId: candidate }
+    finalLineIdByBucketKey.set(bucketKey, finalLine.lineId)
+    return finalLine
+  })
+  const remappedSuperseded = supersededLines.map((s) => {
+    const targetRef = supersededByRef.get(s)
+    const targetBucketKey = targetRef ? bucketKeyByLineRef.get(targetRef) : undefined
+    const resolvedFinalId = targetBucketKey ? finalLineIdByBucketKey.get(targetBucketKey) : undefined
+    return resolvedFinalId && resolvedFinalId !== s.provenance.supersededByLineId
+      ? { ...s, provenance: { ...s.provenance, supersededByLineId: resolvedFinalId } }
+      : s
+  })
+  const uniqueSupersededLines = disambiguateLineIds(remappedSuperseded)
 
   // Stage 4 & 5: Single-pass totals + 6-facet rollups (null-prototype maps)
   const byTradeMap: Record<string, MutableRollup> = Object.create(null)

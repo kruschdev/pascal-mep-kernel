@@ -277,6 +277,26 @@ export interface Bom4dSchedule {
  * Compile a 4D construction schedule, procurement order-by queue, and S-curve cashflow
  * directly from any `PascalBomDocument`.
  */
+function resolveEffectiveWindow(t: BomTemporalMetadata): {
+  readonly effStart: number
+  readonly effEnd: number
+  readonly safeOrderByDay: number
+} {
+  const safePlannedStart = Number.isFinite(t.plannedStartDay) ? Math.max(0, Math.round(t.plannedStartDay)) : 0
+  const safePlannedEnd = Number.isFinite(t.plannedEndDay) ? Math.max(safePlannedStart, Math.round(t.plannedEndDay)) : safePlannedStart
+  const plannedDuration = Math.max(0, safePlannedEnd - safePlannedStart)
+  const effStart =
+    typeof t.actualStartDay === 'number' && Number.isFinite(t.actualStartDay)
+      ? Math.max(0, Math.round(t.actualStartDay))
+      : safePlannedStart
+  const effEnd =
+    typeof t.actualEndDay === 'number' && Number.isFinite(t.actualEndDay)
+      ? Math.max(effStart, Math.round(t.actualEndDay))
+      : Math.max(effStart + plannedDuration, safePlannedEnd)
+  const safeOrderByDay = Number.isFinite(t.orderByDay) ? Math.round(t.orderByDay) : effStart
+  return { effStart, effEnd, safeOrderByDay }
+}
+
 export function build4dSchedule(doc: PascalBomDocument): Bom4dSchedule {
   const phaseMap = new Map<
     BomPhaseId,
@@ -300,7 +320,8 @@ export function build4dSchedule(doc: PascalBomDocument): Bom4dSchedule {
 
   for (const line of doc.lines) {
     const t = line.temporal ?? inferBomTemporalMetadata(line.classification, line.provenance.costScope)
-    if (t.plannedEndDay > maxDay) maxDay = t.plannedEndDay
+    const { effStart, effEnd, safeOrderByDay } = resolveEffectiveWindow(t)
+    if (effEnd > maxDay) maxDay = effEnd
 
     const existing = phaseMap.get(t.phaseId)
     if (!existing) {
@@ -308,9 +329,9 @@ export function build4dSchedule(doc: PascalBomDocument): Bom4dSchedule {
         phaseId: t.phaseId,
         phaseName: t.phaseName,
         phaseOrder: t.phaseOrder,
-        startDay: t.plannedStartDay,
-        endDay: t.plannedEndDay,
-        earliestOrderByDay: t.orderByDay,
+        startDay: effStart,
+        endDay: effEnd,
+        earliestOrderByDay: safeOrderByDay,
         lineCount: 1,
         materialUsd: line.cost.extendedMaterialUsd,
         laborUsd: line.cost.extendedLaborUsd,
@@ -318,9 +339,9 @@ export function build4dSchedule(doc: PascalBomDocument): Bom4dSchedule {
         subtotalUsd: line.cost.extendedTotalUsd,
       })
     } else {
-      existing.startDay = Math.min(existing.startDay, t.plannedStartDay)
-      existing.endDay = Math.max(existing.endDay, t.plannedEndDay)
-      existing.earliestOrderByDay = Math.min(existing.earliestOrderByDay, t.orderByDay)
+      existing.startDay = Math.min(existing.startDay, effStart)
+      existing.endDay = Math.max(existing.endDay, effEnd)
+      existing.earliestOrderByDay = Math.min(existing.earliestOrderByDay, safeOrderByDay)
       existing.lineCount += 1
       existing.materialUsd = round2(existing.materialUsd + line.cost.extendedMaterialUsd)
       existing.laborUsd = round2(existing.laborUsd + line.cost.extendedLaborUsd)
@@ -330,26 +351,26 @@ export function build4dSchedule(doc: PascalBomDocument): Bom4dSchedule {
 
     if (line.cost.extendedMaterialUsd > 0) {
       procurementOrderQueue.push({
-        orderByDay: t.orderByDay,
+        orderByDay: safeOrderByDay,
         lineId: line.lineId,
         sku: line.identity.sku,
         name: line.identity.name,
         phaseId: t.phaseId,
         leadTimeDays: t.leadTimeDays,
-        plannedStartDay: t.plannedStartDay,
+        plannedStartDay: effStart,
         materialUsd: line.cost.extendedMaterialUsd,
         status: t.status,
       })
     }
 
-    // Material outlays occur at orderByDay (clamped >= 0); labor/equipment outlays occur at plannedEndDay
+    // Material outlays occur at orderByDay (clamped >= 0); labor/equipment outlays occur at effEnd
     if (line.cost.extendedMaterialUsd > 0) {
-      const matDay = Math.max(0, t.orderByDay)
+      const matDay = Math.max(0, safeOrderByDay)
       spendByDay.set(matDay, round2((spendByDay.get(matDay) ?? 0) + line.cost.extendedMaterialUsd))
     }
     const installOutlay = round2(line.cost.extendedLaborUsd + line.cost.extendedEquipmentUsd)
     if (installOutlay > 0) {
-      spendByDay.set(t.plannedEndDay, round2((spendByDay.get(t.plannedEndDay) ?? 0) + installOutlay))
+      spendByDay.set(effEnd, round2((spendByDay.get(effEnd) ?? 0) + installOutlay))
     }
   }
 
@@ -409,14 +430,13 @@ export function sliceBomAtDay(doc: PascalBomDocument, day: number): BomTimelineS
     const t = line.temporal ?? inferBomTemporalMetadata(line.classification, line.provenance.costScope)
     totalDirectUsd += line.cost.extendedTotalUsd
 
-    const effEnd = typeof t.actualEndDay === 'number' && Number.isFinite(t.actualEndDay) ? t.actualEndDay : t.plannedEndDay
-    const effStart =
-      typeof t.actualStartDay === 'number' && Number.isFinite(t.actualStartDay) ? t.actualStartDay : t.plannedStartDay
+    const { effStart, effEnd, safeOrderByDay } = resolveEffectiveWindow(t)
 
-    const isInstalled = t.status === 'installed' || t.status === 'inspected' || safeDay >= effEnd
+    // Strictly time-based scrubber evaluation so scrubbing backwards before effEnd never leaks future installations
+    const isInstalled = safeDay >= effEnd
     const isInProgress = !isInstalled && safeDay >= effStart
     const isAtRisk =
-      !isInstalled && !isInProgress && t.status === 'planned' && line.cost.extendedMaterialUsd > 0 && safeDay >= t.orderByDay
+      !isInstalled && !isInProgress && t.status === 'planned' && line.cost.extendedMaterialUsd > 0 && safeDay >= safeOrderByDay
 
     if (isInstalled) {
       installedLines.push(line)

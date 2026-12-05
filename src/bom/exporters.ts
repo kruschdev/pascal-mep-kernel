@@ -3,6 +3,7 @@
  * Pure zero-dependency TypeScript (`INV-MEP-01`, `INV-BOM-07`).
  */
 
+import { round2 } from '../types'
 import type {
   BomCsvView,
   BomUnit,
@@ -74,10 +75,10 @@ export function formatPascalBomCsv(
       doc.summary.laborHoursTotal.toFixed(2),
       doc.summary.laborSubtotalUsd.toFixed(2),
       doc.summary.equipmentSubtotalUsd.toFixed(2),
-      (
+      round2(
         doc.summary.materialSubtotalUsd +
-        doc.summary.laborSubtotalUsd +
-        doc.summary.equipmentSubtotalUsd
+          doc.summary.laborSubtotalUsd +
+          doc.summary.equipmentSubtotalUsd,
       ).toFixed(2),
     ])
     if (doc.summary.markupUsd > 0) {
@@ -233,7 +234,7 @@ export function formatPascalBomMarkdown(doc: PascalBomDocument): string {
   const lines: string[] = [
     title,
     '',
-    `- **Schema**: \`${doc.schemaVersion}\` | **Generated**: ${escapeMd(doc.generatedAt)}`,
+    `- **Schema**: \`${escapeMd(doc.schemaVersion)}\` | **Generated**: ${escapeMd(doc.generatedAt)}`,
     `- **Lines**: ${doc.summary.lineCount} active (${doc.summary.uniqueSkuCount} unique SKUs, ${doc.summary.supersededLineCount} superseded allowances)`,
     `- **Direct Costs**: Material ${fmtUsd(doc.summary.materialSubtotalUsd)} | Labor ${fmtUsd(doc.summary.laborSubtotalUsd)} (${doc.summary.laborHoursTotal.toFixed(1)} hrs) | Equipment ${fmtUsd(doc.summary.equipmentSubtotalUsd)}`,
     `- **Grand Total**: **${fmtUsd(doc.summary.grandTotalUsd)}**` +
