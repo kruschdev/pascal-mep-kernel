@@ -175,6 +175,8 @@ export function projectSceneToCatalogTables(
   }
 
   // Only active lines project into active `scene_instances`
+  const usedInstanceKeys = new Set<string>()
+  const instanceKeyCounts = new Map<string, number>()
   for (const line of doc.lines) {
     const partId =
       line.partRef?.canonicalPartId ||
@@ -201,10 +203,20 @@ export function projectSceneToCatalogTables(
         line.provenance.levels[Math.min(i, Math.max(0, line.provenance.levels.length - 1))] ||
         (typeof node?.parentId === 'string' ? node.parentId : null)
 
+      const baseInstanceKey = `${sceneId}:${revisionId}:${nodeId}:${line.lineId}`
+      let suffix = (instanceKeyCounts.get(baseInstanceKey) ?? 0) + 1
+      let instanceKey = suffix === 1 ? baseInstanceKey : `${baseInstanceKey}#${suffix}`
+      while (usedInstanceKeys.has(instanceKey)) {
+        suffix += 1
+        instanceKey = `${baseInstanceKey}#${suffix}`
+      }
+      instanceKeyCounts.set(baseInstanceKey, suffix)
+      usedInstanceKeys.add(instanceKey)
+
       instances.push({
         sceneId,
         revisionId,
-        instanceKey: `${sceneId}:${revisionId}:${nodeId}:${line.lineId}`,
+        instanceKey,
         nodeId,
         partId,
         lineId: line.lineId,

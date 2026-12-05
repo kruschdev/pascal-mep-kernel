@@ -861,5 +861,15 @@ describe('@kruschdev/pascal-mep-kernel/bom (Layer 4)', () => {
     expect(multiHitDoc.supersededLines[0]?.cost.quantity).toBe(2)
     const activeIds = new Set(multiHitDoc.lines.map((l) => l.lineId))
     expect(activeIds.has(multiHitDoc.supersededLines[0]!.provenance.supersededByLineId!)).toBe(true)
+
+    // 6. validatePascalBomDocument rejects duplicate lineIds; projectSceneToCatalogTables disambiguates legacy duplicate instanceKeys
+    const dupLineDoc = {
+      ...multiPriceDoc,
+      lines: [multiPriceDoc.lines[0]!, { ...multiPriceDoc.lines[0]! }],
+      summary: { ...multiPriceDoc.summary, lineCount: 2 },
+    }
+    expect(validatePascalBomDocument(dupLineDoc).valid).toBe(false)
+    const dupProj = projectSceneToCatalogTables(dupLineDoc as any, {})
+    expect(new Set(dupProj.instances.map((i) => i.instanceKey)).size).toBe(dupProj.instances.length)
   })
 })

@@ -711,10 +711,36 @@ export function validatePascalBomDocument(
   }
 
   if (Array.isArray(doc.lines)) {
-    doc.lines.forEach((l, i) => checkLine(l, `lines[${i}]`))
+    const seenLineIds = new Set<string>()
+    doc.lines.forEach((l, i) => {
+      checkLine(l, `lines[${i}]`)
+      if (isPlainObject(l) && typeof l.lineId === 'string') {
+        const normalizedId = l.lineId.trim()
+        if (normalizedId) {
+          if (seenLineIds.has(normalizedId)) {
+            errors.push(`lines[${i}].lineId duplicate: "${l.lineId}".`)
+          } else {
+            seenLineIds.add(normalizedId)
+          }
+        }
+      }
+    })
   }
   if (Array.isArray(doc.supersededLines)) {
-    doc.supersededLines.forEach((l, i) => checkLine(l, `supersededLines[${i}]`))
+    const seenSupersededIds = new Set<string>()
+    doc.supersededLines.forEach((l, i) => {
+      checkLine(l, `supersededLines[${i}]`)
+      if (isPlainObject(l) && typeof l.lineId === 'string') {
+        const normalizedId = l.lineId.trim()
+        if (normalizedId) {
+          if (seenSupersededIds.has(normalizedId)) {
+            errors.push(`supersededLines[${i}].lineId duplicate: "${l.lineId}".`)
+          } else {
+            seenSupersededIds.add(normalizedId)
+          }
+        }
+      }
+    })
   }
 
   return { valid: errors.length === 0, errors }
