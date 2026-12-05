@@ -353,6 +353,7 @@ export const PASCAL_BOM_JSON_SCHEMA = {
             levels: { type: 'array', items: { type: 'string' } },
             rooms: { type: 'array', items: { type: 'string' } },
             dedupeKey: { type: 'string' },
+            replacesLineIds: { type: 'array', items: { type: 'string', minLength: 1, pattern: '\\S' } },
             supersededByLineId: { type: 'string' },
             supersededReason: { type: 'string' },
             supersededAt: { type: 'string', format: 'date-time' },
@@ -663,6 +664,12 @@ export function validatePascalBomDocument(
       if (!isStringArray(prov.nodeIds)) errors.push(`${label}.provenance.nodeIds must be a string[].`)
       if (!isStringArray(prov.levels)) errors.push(`${label}.provenance.levels must be a string[].`)
       if (!isStringArray(prov.rooms)) errors.push(`${label}.provenance.rooms must be a string[].`)
+      if (
+        prov.replacesLineIds !== undefined &&
+        (!Array.isArray(prov.replacesLineIds) || prov.replacesLineIds.some((x) => typeof x !== 'string' || !x.trim()))
+      ) {
+        errors.push(`${label}.provenance.replacesLineIds must be an array of non-empty strings.`)
+      }
       if (prov.supersededAt !== undefined && !isValidIsoTimestamp(prov.supersededAt)) {
         errors.push(`${label}.provenance.supersededAt must be a valid ISO-8601 timestamp string.`)
       }

@@ -189,6 +189,7 @@ export function createBomLine(input: PascalBomLineInput): PascalBomLine {
   const linkedNodeIds = dedupeStrings(input.linkedNodeIds)
   const levels = dedupeStrings(input.levels)
   const rooms = dedupeStrings(input.rooms)
+  const replacesLineIds = dedupeStrings(input.replacesLineIds)
   const dedupeKey = input.dedupeKey?.trim() ? input.dedupeKey.trim().toLowerCase() : undefined
   const temporal = inferBomTemporalMetadata(classification, input.costScope, input.temporal)
   const externalPartId = input.partRef?.externalPartId?.trim() || undefined
@@ -241,6 +242,7 @@ export function createBomLine(input: PascalBomLineInput): PascalBomLine {
       levels,
       rooms,
       ...(dedupeKey ? { dedupeKey } : {}),
+      ...(replacesLineIds.length > 0 ? { replacesLineIds } : {}),
     },
     temporal,
     partRef: {
@@ -411,7 +413,7 @@ function scoreInjectedPartMatch(line: PascalBomLine, part: CallerInjectedPart): 
     const primaryNodes = new Set(line.provenance.nodeIds)
     const matchedPrimary = wantedNodes.some((id) => primaryNodes.has(id))
     if (matchedPrimary) {
-      score += 100
+      score += 200
     } else if (m.includeLinkedNodeIds && line.provenance.linkedNodeIds?.length) {
       const linkedNodes = new Set(line.provenance.linkedNodeIds)
       if (!wantedNodes.some((id) => linkedNodes.has(id))) return 0
@@ -571,9 +573,15 @@ function bindCallerPartToLine(
         ...(bestPart.revisionId?.trim() ? { revisionId: bestPart.revisionId.trim() } : {}),
       }
 
+  const nextLineId = `${line.provenance.sourcePlugin}:${line.provenance.costScope}:${externalPartId}`
+  const nextReplacesLineIds = dedupeStrings([
+    ...(line.provenance.replacesLineIds ?? []),
+    ...(line.lineId !== nextLineId ? [line.lineId] : []),
+  ])
+
   const boundLine: PascalBomLine = {
     ...line,
-    lineId: `${line.provenance.sourcePlugin}:${line.provenance.costScope}:${externalPartId}`,
+    lineId: nextLineId,
     identity: nextIdentity,
     cost: {
       ...line.cost,
@@ -586,6 +594,10 @@ function bindCallerPartToLine(
       unitEquipmentUsd,
       extendedEquipmentUsd,
       extendedTotalUsd,
+    },
+    provenance: {
+      ...line.provenance,
+      ...(nextReplacesLineIds.length > 0 ? { replacesLineIds: nextReplacesLineIds } : {}),
     },
     temporal: nextTemporal,
     partRef: nextPartRef,
@@ -613,15 +625,42 @@ function bindCallerPartToLine(
   return boundLine
 }
 
-function applyCallerInjectedPartsInternal(
+function sliceLineToNodeSubset(
+  line: PascalBomLine,
+  subsetNodes: readonly string[],
+  shareQty: number,
+  shareMatUsd: number,
+  shareLaborHrs: number,
+  shareLaborUsd: number,
+  shareEquipUsd: number,
+): PascalBomLine {
+  return {
+    ...line,
+    cost: {
+      ...line.cost,
+      quantity: shareQty,
+      extendedMaterialUsd: shareMatUsd,
+      extendedLaborHours: shareLaborHrs,
+      extendedLaborUsd: shareLaborUsd,
+      extendedEquipmentUsd: shareEquipUsd,
+      extendedTotalUsd: round2(shareMatUsd + shareLaborUsd + shareEquipUsd),
+    },
+    provenance: {
+      ...line.provenance,
+      nodeIds: [...subsetNodes],
+    },
+  }
+}
+
+function applyCallerInjectedPartsPerLine(
   lines: readonly PascalBomLine[],
   injectedParts: readonly CallerInjectedPart[],
   diagnostics?: BomDiagnostic[],
-): PascalBomLine[] {
+): PascalBomLine[][] {
   const validParts = injectedParts.filter((p) => typeof p.partId === 'string' && p.partId.trim().length > 0)
-  if (validParts.length === 0) return [...lines]
+  if (validParts.length === 0) return lines.map((l) => [l])
 
-  // Greedy highest-score-first 1:1 assignment (tie-breaking by costScope priority before index)
+  // Greedy highest-score-first assignment (tie-breaking by costScope priority before index)
   const candidates: { lineIdx: number; partIdx: number; score: number; scopePriority: number }[] = []
   for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
     const line = lines[lineIdx]!
@@ -643,20 +682,120 @@ function applyCallerInjectedPartsInternal(
       a.partIdx - b.partIdx,
   )
 
-  const assignedPartByLine = new Map<number, CallerInjectedPart>()
+  const wholeLinePart = new Map<number, CallerInjectedPart>()
+  const remainderPartByLine = new Map<number, CallerInjectedPart>()
+  const nodeSplitsByLine = new Map<number, { readonly part: CallerInjectedPart; readonly nodes: readonly string[] }[]>()
+  const claimedNodesByLine = new Map<number, Set<string>>()
   const consumedPartIds = new Set<string>()
+
   for (const c of candidates) {
-    if (assignedPartByLine.has(c.lineIdx)) continue
+    if (wholeLinePart.has(c.lineIdx)) continue
     const part = validParts[c.partIdx]!
     const partId = part.partId.trim()
     if (!part.allowMultipleMatches && consumedPartIds.has(partId)) continue
-    assignedPartByLine.set(c.lineIdx, part)
+
+    const line = lines[c.lineIdx]!
+    const wantedNodes = part.match?.nodeIds
+      ?.map((id) => (typeof id === 'string' ? id.trim() : ''))
+      .filter(Boolean)
+
+    if (wantedNodes && wantedNodes.length > 0 && line.provenance.nodeIds.length > 1) {
+      const wantedSet = new Set(wantedNodes)
+      let claimed = claimedNodesByLine.get(c.lineIdx)
+      const availablePrimary = line.provenance.nodeIds.filter((id) => !claimed?.has(id) && wantedSet.has(id))
+      if (availablePrimary.length > 0) {
+        if (!claimed) {
+          claimed = new Set<string>()
+          claimedNodesByLine.set(c.lineIdx, claimed)
+        }
+        for (const id of availablePrimary) claimed.add(id)
+        const splits = nodeSplitsByLine.get(c.lineIdx) ?? []
+        splits.push({ part, nodes: availablePrimary })
+        nodeSplitsByLine.set(c.lineIdx, splits)
+        if (!part.allowMultipleMatches) consumedPartIds.add(partId)
+        continue
+      }
+      // Primary nodes did not match; only proceed if `includeLinkedNodeIds` matched
+      if (!part.match?.includeLinkedNodeIds) continue
+    }
+
+    // If line already has partial primary-node splits, a lower-specificity match (e.g. linkedNodeIds or trade/sku)
+    // can still bind to the unclaimed remainder nodes (if any remain).
+    if (nodeSplitsByLine.has(c.lineIdx)) {
+      const claimed = claimedNodesByLine.get(c.lineIdx)!
+      if (claimed.size < line.provenance.nodeIds.length && !remainderPartByLine.has(c.lineIdx)) {
+        remainderPartByLine.set(c.lineIdx, part)
+        if (!part.allowMultipleMatches) consumedPartIds.add(partId)
+      }
+      continue
+    }
+
+    wholeLinePart.set(c.lineIdx, part)
     if (!part.allowMultipleMatches) consumedPartIds.add(partId)
   }
 
   return lines.map((line, idx) => {
-    const part = assignedPartByLine.get(idx)
-    return part ? bindCallerPartToLine(line, part, diagnostics) : line
+    const wholePart = wholeLinePart.get(idx)
+    if (wholePart) return [bindCallerPartToLine(line, wholePart, diagnostics)]
+
+    const splits = nodeSplitsByLine.get(idx)
+    if (!splits || splits.length === 0) return [line]
+
+    const totalNodes = line.provenance.nodeIds.length
+    // Single split covering 100% of primary nodes -> whole-line bind without slicing
+    if (splits.length === 1 && splits[0]!.nodes.length === totalNodes) {
+      return [bindCallerPartToLine(line, splits[0]!.part, diagnostics)]
+    }
+
+    const claimed = claimedNodesByLine.get(idx)!
+    const remainderNodes = line.provenance.nodeIds.filter((id) => !claimed.has(id))
+    const remainderPart = remainderPartByLine.get(idx) ?? null
+    const segments: { readonly part: CallerInjectedPart | null; readonly nodes: readonly string[] }[] = [
+      ...splits.map((s) => ({ part: s.part, nodes: s.nodes })),
+      ...(remainderNodes.length > 0 ? [{ part: remainderPart, nodes: remainderNodes }] : []),
+    ]
+
+    let usedQty = 0
+    let usedMat = 0
+    let usedHrs = 0
+    let usedLab = 0
+    let usedEq = 0
+    const out: PascalBomLine[] = []
+
+    for (let i = 0; i < segments.length; i++) {
+      const seg = segments[i]!
+      const isLast = i === segments.length - 1
+      const ratio = seg.nodes.length / totalNodes
+      const shareQty = isLast
+        ? round3(Math.max(0, line.cost.quantity - usedQty))
+        : line.cost.unit === 'ea' && line.cost.quantity === totalNodes
+          ? seg.nodes.length
+          : round3(line.cost.quantity * ratio)
+      const shareMat = isLast
+        ? round2(Math.max(0, line.cost.extendedMaterialUsd - usedMat))
+        : round2(line.cost.extendedMaterialUsd * ratio)
+      const shareHrs = isLast
+        ? round2(Math.max(0, line.cost.extendedLaborHours - usedHrs))
+        : round2(line.cost.extendedLaborHours * ratio)
+      const shareLab = isLast
+        ? round2(Math.max(0, line.cost.extendedLaborUsd - usedLab))
+        : round2(line.cost.extendedLaborUsd * ratio)
+      const shareEq = isLast
+        ? round2(Math.max(0, line.cost.extendedEquipmentUsd - usedEq))
+        : round2(line.cost.extendedEquipmentUsd * ratio)
+
+      usedQty = round3(usedQty + shareQty)
+      usedMat = round2(usedMat + shareMat)
+      usedHrs = round2(usedHrs + shareHrs)
+      usedLab = round2(usedLab + shareLab)
+      usedEq = round2(usedEq + shareEq)
+
+      if (shareQty <= 0) continue
+      const sliced = sliceLineToNodeSubset(line, seg.nodes, shareQty, shareMat, shareHrs, shareLab, shareEq)
+      out.push(seg.part ? bindCallerPartToLine(sliced, seg.part, diagnostics) : sliced)
+    }
+
+    return out.length > 0 ? out : [line]
   })
 }
 
@@ -669,7 +808,7 @@ export function applyCallerInjectedParts(
   injectedParts: readonly CallerInjectedPart[],
   diagnostics?: BomDiagnostic[],
 ): PascalBomLine[] {
-  return applyCallerInjectedPartsInternal(lines, injectedParts, diagnostics)
+  return applyCallerInjectedPartsPerLine(lines, injectedParts, diagnostics).flat()
 }
 
 /**
@@ -716,11 +855,20 @@ export function reconcileSupersededParts(
   },
 ): PascalBomLine[] {
   const { supersededAt, diagnostics } = options
-  const prevActiveKeys = new Set(previous.lines.map(resolvePartTrackingKey))
+  const prevNodesByKey = new Map<string, Set<string>>()
+  for (const pl of previous.lines) {
+    const pk = resolvePartTrackingKey(pl)
+    let set = prevNodesByKey.get(pk)
+    if (!set) {
+      set = new Set<string>()
+      prevNodesByKey.set(pk, set)
+    }
+    for (const nid of pl.provenance.nodeIds) set.add(nid)
+  }
+  const prevActiveKeys = new Set(prevNodesByKey.keys())
   const prevSupersededKeys = new Set(previous.supersededLines.map(resolvePartTrackingKey))
   const activeKeys = new Set(nextActiveLines.map(resolvePartTrackingKey))
   const currentSupersededKeys = new Set(currentSupersededLines.map(resolvePartTrackingKey))
-  const newlyAddedActiveLines = nextActiveLines.filter((l) => !prevActiveKeys.has(resolvePartTrackingKey(l)))
 
   const result: PascalBomLine[] = []
   const seenHistorical = new Set<string>()
@@ -753,19 +901,32 @@ export function reconcileSupersededParts(
     // Only attribute replacement to a *newly added* active line (never an already-existing survivor),
     // and never match dedupeKey across disjoint non-empty nodeIds.
     const prevNodeSet = new Set(prevLine.provenance.nodeIds)
-    const replacement = newlyAddedActiveLines.find((candidate) => {
+    const prevSlotIds = new Set([prevLine.lineId, ...(prevLine.provenance.replacesLineIds ?? [])])
+    const replacement = nextActiveLines.find((candidate) => {
+      const candKey = resolvePartTrackingKey(candidate)
+      const isNewLine = !prevActiveKeys.has(candKey)
       const candNodeIds = candidate.provenance.nodeIds
-      if (prevNodeSet.size > 0 && candNodeIds.some((id) => prevNodeSet.has(id))) {
-        return true
+      if (prevNodeSet.size > 0 && candidate.provenance.costScope === prevLine.provenance.costScope) {
+        const priorCandNodes = prevNodesByKey.get(candKey)
+        // Matches either a brand-new same-scope line on the same node, or a pre-existing same-scope bucket that newly absorbed prevLine's node
+        if (candNodeIds.some((id) => prevNodeSet.has(id) && (isNewLine || !priorCandNodes?.has(id)))) {
+          return true
+        }
       }
+      if (!isNewLine) return false
       const hasDisjointNodes = prevNodeSet.size > 0 && candNodeIds.length > 0
-      if (
-        !hasDisjointNodes &&
-        prevLine.provenance.dedupeKey &&
-        candidate.provenance.dedupeKey &&
-        prevLine.provenance.dedupeKey === candidate.provenance.dedupeKey
-      ) {
-        return true
+      if (!hasDisjointNodes) {
+        const candSlotIds = [candidate.lineId, ...(candidate.provenance.replacesLineIds ?? [])]
+        if (candSlotIds.some((id) => prevSlotIds.has(id))) {
+          return true
+        }
+        if (
+          prevLine.provenance.dedupeKey &&
+          candidate.provenance.dedupeKey &&
+          prevLine.provenance.dedupeKey === candidate.provenance.dedupeKey
+        ) {
+          return true
+        }
       }
       return false
     })
@@ -855,14 +1016,14 @@ export function mergePascalBoms(
     for (const l of validFragLines) allValidLines.push(l)
   }
 
-  const globallyBoundLines =
+  const globallyBoundPerLine =
     options.injectedParts && options.injectedParts.length > 0
-      ? applyCallerInjectedPartsInternal(allValidLines, options.injectedParts, diagnostics)
-      : allValidLines
+      ? applyCallerInjectedPartsPerLine(allValidLines, options.injectedParts, diagnostics)
+      : allValidLines.map((l) => [l])
 
   for (const slice of fragSlices) {
     const { frag, start, count } = slice
-    const boundFragLines = globallyBoundLines.slice(start, start + count)
+    const boundFragLines = globallyBoundPerLine.slice(start, start + count).flat()
     const effectiveLaborIncluded =
       frag.laborIncluded || boundFragLines.some((l) => l.cost.extendedLaborHours > 0 || l.cost.extendedLaborUsd > 0)
     pluginsIncluded.push({
@@ -1228,6 +1389,14 @@ export function mergePascalBoms(
             : {}),
           levels: dedupeStrings([...existing.provenance.levels, ...line.provenance.levels]),
           rooms: dedupeStrings([...existing.provenance.rooms, ...line.provenance.rooms]),
+          ...(existing.provenance.replacesLineIds || line.provenance.replacesLineIds
+            ? {
+                replacesLineIds: dedupeStrings([
+                  ...(existing.provenance.replacesLineIds ?? []),
+                  ...(line.provenance.replacesLineIds ?? []),
+                ]),
+              }
+            : {}),
         },
         ...(mergedPartRef ? { partRef: mergedPartRef } : {}),
         ...(mergedNotes ? { notes: mergedNotes } : {}),

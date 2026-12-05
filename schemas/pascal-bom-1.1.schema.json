@@ -761,6 +761,14 @@
             "dedupeKey": {
               "type": "string"
             },
+            "replacesLineIds": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "\\S"
+              }
+            },
             "supersededByLineId": {
               "type": "string"
             },

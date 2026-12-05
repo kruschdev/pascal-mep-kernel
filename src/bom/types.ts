@@ -258,6 +258,8 @@ export interface BomProvenance {
   readonly rooms: readonly string[]
   /** Deterministic key used to detect finish-sku vs allowance overlap across plugins. */
   readonly dedupeKey?: string
+  /** Underlying plugin-generated `lineId`s replaced when a caller-injected part binds onto a trade line. */
+  readonly replacesLineIds?: readonly string[]
   /** Populated only on entries moved to `supersededLines`. */
   readonly supersededByLineId?: string
   readonly supersededReason?: string
@@ -317,6 +319,7 @@ export interface PascalBomLineInput {
   readonly levels?: readonly string[]
   readonly rooms?: readonly string[]
   readonly dedupeKey?: string
+  readonly replacesLineIds?: readonly string[]
   readonly temporal?: Partial<BomTemporalMetadata>
   readonly partRef?: Partial<BomPartReference>
   readonly notes?: string

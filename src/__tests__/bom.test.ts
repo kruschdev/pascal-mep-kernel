@@ -1463,4 +1463,231 @@ describe('@kruschdev/pascal-mep-kernel/bom (Layer 4)', () => {
     expect(d3Doc.lines[0]?.partRef?.externalPartId).toBeUndefined()
     expect(d3Doc.lines[0]?.identity.sku).toBe('PLB-WC-ALLOW')
   })
+
+  test('replacesLineIds links supersededByLineId & "Replaced by ..." across node-less SKU replacements and revert-to-default', () => {
+    const defaultWc = createBomLine({
+      sourcePlugin: 'pascal-plugin-plumbing',
+      trade: 'plumbing',
+      category: 'Fixtures',
+      costScope: 'rough-in',
+      csiMasterFormat: '22 41 13',
+      sku: 'PLB-WATER-CLOSET-ROUGH-IN-TRIM',
+      name: 'water-closet (rough-in + trim)',
+      quantity: 2,
+      unit: 'ea',
+      unitMaterialUsd: 260,
+    })
+
+    // Rev 1: default plugin takeoff (nodeIds = [], dedupeKey = undefined)
+    const rev1 = mergePascalBoms(
+      [{ plugin: 'pascal-plugin-plumbing', laborIncluded: true, lines: [defaultWc] }],
+      { generatedAt: '2026-12-05T10:00:00Z', project: { revisionId: 'rev-1' } },
+    )
+
+    // Rev 2: caller injects est-0042 matching by SKU + costScope
+    const rev2 = mergePascalBoms(
+      [{ plugin: 'pascal-plugin-plumbing', laborIncluded: true, lines: [defaultWc] }],
+      {
+        generatedAt: '2026-12-05T11:00:00Z',
+        project: { revisionId: 'rev-2' },
+        previousDocument: rev1,
+        injectedParts: [
+          {
+            partId: 'est-0042',
+            match: { sku: 'PLB-WATER-CLOSET-ROUGH-IN-TRIM', costScope: 'rough-in' },
+            product: { sku: 'TOTO-MS854114E', name: 'TOTO Ultramax II', unitMaterialUsd: 640 },
+          },
+        ],
+      },
+    )
+    expect(rev2.lines[0]?.provenance.replacesLineIds).toEqual([rev1.lines[0]!.lineId])
+    expect(rev2.supersededLines.length).toBe(1)
+    expect(rev2.supersededLines[0]?.provenance.supersededByLineId).toBe(rev2.lines[0]?.lineId)
+    expect(rev2.supersededLines[0]?.provenance.supersededReason).toContain('Replaced by est-0042 (TOTO Ultramax II)')
+
+    // Rev 3: caller swaps est-0042 -> est-0099 on the same underlying trade slot
+    const rev3 = mergePascalBoms(
+      [{ plugin: 'pascal-plugin-plumbing', laborIncluded: true, lines: [defaultWc] }],
+      {
+        generatedAt: '2026-12-05T12:00:00Z',
+        project: { revisionId: 'rev-3' },
+        previousDocument: rev2,
+        injectedParts: [
+          {
+            partId: 'est-0099',
+            match: { sku: 'PLB-WATER-CLOSET-ROUGH-IN-TRIM', costScope: 'rough-in' },
+            product: { sku: 'KOH-K3814', name: 'Kohler Corbelle', unitMaterialUsd: 590 },
+          },
+        ],
+      },
+    )
+    const sup0042 = rev3.supersededLines.find((l) => l.partRef?.externalPartId === 'est-0042')
+    expect(sup0042?.provenance.supersededByLineId).toBe(rev3.lines[0]?.lineId)
+    expect(sup0042?.provenance.supersededReason).toContain('Replaced by est-0099 (Kohler Corbelle)')
+
+    // Rev 4: caller drops injected part -> reverts to default takeoff, linking est-0099 -> default line
+    const rev4 = mergePascalBoms(
+      [{ plugin: 'pascal-plugin-plumbing', laborIncluded: true, lines: [defaultWc] }],
+      {
+        generatedAt: '2026-12-05T13:00:00Z',
+        project: { revisionId: 'rev-4' },
+        previousDocument: rev3,
+      },
+    )
+    const sup0099 = rev4.supersededLines.find((l) => l.partRef?.externalPartId === 'est-0099')
+    expect(sup0099?.provenance.supersededByLineId).toBe(rev4.lines[0]?.lineId)
+    expect(sup0099?.provenance.supersededReason).toContain('Replaced by PLB-WATER-CLOSET-ROUGH-IN-TRIM')
+
+    // Validator rejects blank strings in replacesLineIds
+    const badReplacesDoc = {
+      ...rev2,
+      lines: [
+        {
+          ...rev2.lines[0]!,
+          provenance: { ...rev2.lines[0]!.provenance, replacesLineIds: [''] },
+        },
+      ],
+    }
+    expect(validatePascalBomDocument(badReplacesDoc).valid).toBe(false)
+  })
+
+  test('splits aggregated multi-node trade lines cleanly when caller injects parts for individual subset nodeIds', () => {
+    const aggWcLine = createBomLine({
+      sourcePlugin: 'pascal-plugin-plumbing',
+      trade: 'plumbing',
+      category: 'Fixtures',
+      costScope: 'rough-in',
+      csiMasterFormat: '22 41 13',
+      sku: 'PLB-WC-AGG',
+      name: 'water-closet (rough-in + trim)',
+      quantity: 3,
+      unit: 'ea',
+      unitMaterialUsd: 260,
+      laborHoursPerUnit: 2,
+      laborRateUsd: 125,
+      nodeIds: ['wc-primary', 'wc-guest-1', 'wc-guest-2'],
+    })
+
+    const doc = mergePascalBoms(
+      [{ plugin: 'pascal-plugin-plumbing', laborIncluded: true, lines: [aggWcLine] }],
+      {
+        generatedAt: '2026-12-05T14:00:00Z',
+        injectedParts: [
+          {
+            partId: 'est-primary-neorest',
+            match: { nodeIds: ['wc-primary'] },
+            product: { sku: 'TOTO-NEOREST', name: 'TOTO Neorest', unitMaterialUsd: 4200 },
+          },
+          {
+            partId: 'est-guest1-drake',
+            match: { nodeIds: ['wc-guest-1'] },
+            product: { sku: 'TOTO-DRAKE', name: 'TOTO Drake', unitMaterialUsd: 380 },
+          },
+        ],
+      },
+    )
+
+    expect(doc.lines.length).toBe(3)
+    const primary = doc.lines.find((l) => l.partRef?.externalPartId === 'est-primary-neorest')
+    const guest1 = doc.lines.find((l) => l.partRef?.externalPartId === 'est-guest1-drake')
+    const remainder = doc.lines.find((l) => !l.partRef?.externalPartId)
+
+    expect(primary?.provenance.nodeIds).toEqual(['wc-primary'])
+    expect(primary?.cost.quantity).toBe(1)
+    expect(primary?.cost.extendedMaterialUsd).toBe(4200)
+    expect(primary?.cost.extendedLaborHours).toBe(2)
+
+    expect(guest1?.provenance.nodeIds).toEqual(['wc-guest-1'])
+    expect(guest1?.cost.quantity).toBe(1)
+    expect(guest1?.cost.extendedMaterialUsd).toBe(380)
+
+    expect(remainder?.provenance.nodeIds).toEqual(['wc-guest-2'])
+    expect(remainder?.identity.sku).toBe('PLB-WC-AGG')
+    expect(remainder?.cost.quantity).toBe(1)
+    expect(remainder?.cost.extendedMaterialUsd).toBe(260)
+
+    // Total quantity (1 + 1 + 1 = 3) and total material ($4200 + $380 + $260 = $4840) conserved
+    expect(doc.summary.materialSubtotalUsd).toBe(4840)
+    expect(doc.summary.laborHoursTotal).toBe(6)
+
+    // Carbon L0 audit regressions:
+    // 1) JSON Schema item pattern on replacesLineIds enforces non-whitespace
+    expect(
+      PASCAL_BOM_JSON_SCHEMA.$defs.PascalBomLine.properties.provenance.properties.replacesLineIds.items.pattern,
+    ).toBe('\\S')
+
+    // 2) Newly added consumable/rough-in accessory sharing a nodeId does NOT falsely claim it replaced a removed finish-sku
+    const finishOnNode = createBomLine({
+      sourcePlugin: 'pascal-plugin-catalog',
+      trade: 'fixtures',
+      category: 'Toilets',
+      costScope: 'finish-sku',
+      csiMasterFormat: '22 41 13',
+      sku: 'TOTO-FIN',
+      name: 'TOTO Finish Toilet',
+      quantity: 1,
+      unit: 'ea',
+      unitMaterialUsd: 640,
+      nodeIds: ['wc-node-shared'],
+      partRef: { externalPartId: 'est-fin-shared' },
+    })
+    const roughAccOnNode = createBomLine({
+      sourcePlugin: 'pascal-plugin-plumbing',
+      trade: 'plumbing',
+      category: 'Fittings',
+      costScope: 'rough-in',
+      csiMasterFormat: '22 13 16',
+      sku: 'PLB-PTRAP',
+      name: 'P-Trap Assembly',
+      quantity: 1,
+      unit: 'ea',
+      unitMaterialUsd: 16,
+      nodeIds: ['wc-node-shared'],
+    })
+    const cRev1 = mergePascalBoms([{ plugin: 'pascal-plugin-catalog', laborIncluded: false, lines: [finishOnNode] }], {
+      generatedAt: '2026-12-05T14:00:00Z',
+    })
+    const cRev2 = mergePascalBoms([{ plugin: 'pascal-plugin-plumbing', laborIncluded: true, lines: [roughAccOnNode] }], {
+      generatedAt: '2026-12-05T15:00:00Z',
+      previousDocument: cRev1,
+    })
+    expect(cRev2.supersededLines[0]?.provenance.supersededByLineId).toBeUndefined()
+    expect(cRev2.supersededLines[0]?.provenance.supersededReason).toContain('Removed from active BOM')
+
+    // 3) Lower-specificity linkedNodeIds / SKU fallback binds cleanly to unclaimed remainder nodes after partial primary split
+    const aggLinked = createBomLine({
+      sourcePlugin: 'pascal-plugin-plumbing',
+      trade: 'plumbing',
+      category: 'Fixtures',
+      costScope: 'rough-in',
+      csiMasterFormat: '22 41 13',
+      sku: 'PLB-LAV-AGG',
+      name: 'Lavatory',
+      quantity: 2,
+      unit: 'ea',
+      unitMaterialUsd: 200,
+      nodeIds: ['lav-1', 'lav-2'],
+      linkedNodeIds: ['room-bath-suite'],
+    })
+    const splitWithFallback = mergePascalBoms(
+      [{ plugin: 'pascal-plugin-plumbing', laborIncluded: true, lines: [aggLinked] }],
+      {
+        generatedAt: '2026-12-05T15:00:00Z',
+        injectedParts: [
+          {
+            partId: 'est-lav-primary',
+            match: { nodeIds: ['lav-1'] },
+            product: { sku: 'KOH-LAV-A', name: 'Kohler Lav A', unitMaterialUsd: 500 },
+          },
+          {
+            partId: 'est-lav-suite-rest',
+            match: { nodeIds: ['room-bath-suite'], includeLinkedNodeIds: true, sku: 'PLB-LAV-AGG' },
+            product: { sku: 'KOH-LAV-B', name: 'Kohler Lav B', unitMaterialUsd: 350 },
+          },
+        ],
+      },
+    )
+    expect(splitWithFallback.lines.find((l) => l.partRef?.externalPartId === 'est-lav-primary')?.provenance.nodeIds).toEqual(['lav-1'])
+    expect(splitWithFallback.lines.find((l) => l.partRef?.externalPartId === 'est-lav-suite-rest')?.provenance.nodeIds).toEqual(['lav-2'])
+  })
 })

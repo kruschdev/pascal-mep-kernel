@@ -80,7 +80,7 @@ const rev2 = mergePascalBoms(fragments, {
 })
 ```
 
-> Most trade plugins emit aggregated takeoff lines without per-node `nodeIds` (only the catalog plugin carries them today), so match those lines on their deterministic trade `sku` plus `costScope`, or on `category` / `csiMasterFormat`.
+> All 7 Pascal trade plugins (`catalog`, `plumbing`, `electrical`, `hvac`, `structural`, `surfaces`, and `furnishings`) populate contributing scene `nodeIds` on their BOM lines. When a caller targets a subset of `nodeIds` on an aggregated multi-node takeoff line, the kernel automatically splits out the matched node(s) into a dedicated line and keeps the remaining node(s) on the default takeoff line.
 
 ## Installation and Subpath Exports
 
@@ -103,8 +103,8 @@ The published npm tarball (`88 KB`) ships precompiled pure ESM + `.d.ts` with ze
 
 ## Corpus and Suite Verification
 
-- **Unit Tests**: `237 / 237` kernel tests (`150,870` assertions across `18` test files) and `834 / 834` tests across the 7 trade plugins.
-- **Caller-Injected Parts**: verified end-to-end across all 7 trade plugins on 6 fully stamped houses (1:1 binding, zero-change identity when omitted, valid merged documents, and timestamped supersession of removed caller parts).
+- **Unit Tests**: `239 / 239` kernel tests (`150,899` assertions across `18` test files) and `834 / 834` tests across the 7 trade plugins.
+- **Caller-Injected Parts**: verified end-to-end across all 7 trade plugins on 6 fully stamped houses (`41 / 41` matched via per-node `nodeIds`, 1:1 binding & subset-node splitting, zero-change identity when omitted, valid merged documents, and timestamped `"Replaced by ..."` supersession of removed caller parts).
 - **Boundary Purity**: `5 / 5` kernel subpaths verified 100% framework-free and zero-dependency (`34 / 34` entry boundary gates across the full stack).
 - **Real-World Corpus**: Audited across `246` real public Pascal buildings (`145 / 246` completely `0/0/0/0` clean across all four trades, `PLB 245/246`, `HVC 222/246`, `ELC 198/246`, `STR 167/246`, `0` crashes, `0` NaN geometry outputs).
 
