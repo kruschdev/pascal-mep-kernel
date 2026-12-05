@@ -21,6 +21,7 @@ import {
   type BomPricingContext,
   type BomRollupBucket,
   type BomTradeId,
+  type CallerInjectedPart,
   type MergeBomOptions,
   PASCAL_BOM_SCHEMA_URI,
   PASCAL_BOM_SCHEMA_VERSION,
@@ -190,14 +191,21 @@ export function createBomLine(input: PascalBomLineInput): PascalBomLine {
   const rooms = dedupeStrings(input.rooms)
   const dedupeKey = input.dedupeKey?.trim() ? input.dedupeKey.trim().toLowerCase() : undefined
   const temporal = inferBomTemporalMetadata(classification, input.costScope, input.temporal)
+  const externalPartId = input.partRef?.externalPartId?.trim() || undefined
+  const externalProductId = input.partRef?.externalProductId?.trim() || undefined
+  const productSource = input.partRef?.productSource?.trim() || undefined
   const canonicalPartId =
-    input.partRef?.canonicalPartId?.trim() || buildCanonicalPartId(classification.csiMasterFormat, sku)
+    input.partRef?.canonicalPartId?.trim() ||
+    externalPartId ||
+    buildCanonicalPartId(classification.csiMasterFormat, sku)
   const ontologyConcept =
     input.partRef?.ontologyConcept?.trim() ||
     (dedupeKey ? `concept:${dedupeKey}` : `concept:csi:${classification.csiMasterFormat.replace(/\s+/g, '')}`)
 
   return {
-    lineId: buildBomLineId(input.sourcePlugin, input.costScope, sku, classification.csiMasterFormat),
+    lineId: externalPartId
+      ? `${input.sourcePlugin}:${input.costScope}:${externalPartId}`
+      : buildBomLineId(input.sourcePlugin, input.costScope, sku, classification.csiMasterFormat),
     classification,
     identity: {
       sku,
@@ -237,6 +245,9 @@ export function createBomLine(input: PascalBomLineInput): PascalBomLine {
     temporal,
     partRef: {
       canonicalPartId,
+      ...(externalPartId ? { externalPartId } : {}),
+      ...(externalProductId ? { externalProductId } : {}),
+      ...(productSource ? { productSource } : {}),
       ontologyConcept,
       ...(input.partRef?.revisionId ? { revisionId: input.partRef.revisionId } : {}),
       ...(input.partRef?.equivalentSkus ? { equivalentSkus: input.partRef.equivalentSkus } : {}),
@@ -245,7 +256,29 @@ export function createBomLine(input: PascalBomLineInput): PascalBomLine {
   }
 }
 
-function applyPricingContextToLine(line: PascalBomLine, ctx: BomPricingContext): PascalBomLine {
+interface CallerQuotedPriceFlags {
+  readonly material: boolean
+  readonly laborRate: boolean
+  readonly equipment: boolean
+}
+
+const CALLER_QUOTED_PRICE_FLAGS = new WeakMap<PascalBomLine, CallerQuotedPriceFlags>()
+
+const INJECTION_SCOPE_PRIORITY: Readonly<Record<BomCostScope, number>> = {
+  'finish-sku': 7,
+  'site-built': 6,
+  assembly: 5,
+  'rough-in': 4,
+  service: 3,
+  consumable: 2,
+  allowance: 1,
+}
+
+function applyPricingContextToLine(
+  line: PascalBomLine,
+  ctx: BomPricingContext,
+  quoted?: CallerQuotedPriceFlags,
+): PascalBomLine {
   const qty = line.cost.quantity
   const skuUpper = line.identity.sku.toUpperCase()
   const overrides = ctx.priceOverridesBySku
@@ -258,10 +291,14 @@ function applyPricingContextToLine(line: PascalBomLine, ctx: BomPricingContext):
 
   const hasSkuOverride =
     typeof overridePrice === 'number' && Number.isFinite(overridePrice) && overridePrice >= 0
-  const unitMaterialUsd = round2((hasSkuOverride ? overridePrice : line.cost.unitMaterialUsd) * ctx.regionCostFactor)
-  const extendedMaterialUsd = hasSkuOverride
-    ? round2(qty * unitMaterialUsd)
-    : round2(line.cost.extendedMaterialUsd * ctx.regionCostFactor)
+  const unitMaterialUsd = quoted?.material
+    ? line.cost.unitMaterialUsd
+    : round2((hasSkuOverride ? overridePrice : line.cost.unitMaterialUsd) * ctx.regionCostFactor)
+  const extendedMaterialUsd = quoted?.material
+    ? line.cost.extendedMaterialUsd
+    : hasSkuOverride
+      ? round2(qty * unitMaterialUsd)
+      : round2(line.cost.extendedMaterialUsd * ctx.regionCostFactor)
 
   const tradeRates = ctx.laborRateByTradeUsd
   const tradeRateOverride =
@@ -270,20 +307,27 @@ function applyPricingContextToLine(line: PascalBomLine, ctx: BomPricingContext):
       : undefined
   const hasTradeOverride =
     typeof tradeRateOverride === 'number' && Number.isFinite(tradeRateOverride) && tradeRateOverride >= 0
-  const effectiveLaborRate = hasTradeOverride
-    ? round2(tradeRateOverride * ctx.regionCostFactor)
-    : line.cost.laborRateUsd > 0
-      ? round2(line.cost.laborRateUsd * ctx.regionCostFactor)
-      : line.cost.extendedLaborHours > 0
-        ? round2(ctx.defaultLaborRateUsd * ctx.regionCostFactor)
-        : 0
-  const extendedLaborUsd =
-    line.cost.extendedLaborHours > 0
+  const effectiveLaborRate = quoted?.laborRate
+    ? line.cost.laborRateUsd
+    : hasTradeOverride
+      ? round2(tradeRateOverride * ctx.regionCostFactor)
+      : line.cost.laborRateUsd > 0
+        ? round2(line.cost.laborRateUsd * ctx.regionCostFactor)
+        : line.cost.extendedLaborHours > 0
+          ? round2(ctx.defaultLaborRateUsd * ctx.regionCostFactor)
+          : 0
+  const extendedLaborUsd = quoted?.laborRate
+    ? line.cost.extendedLaborUsd
+    : line.cost.extendedLaborHours > 0
       ? round2(line.cost.extendedLaborHours * effectiveLaborRate)
       : round2(line.cost.extendedLaborUsd * ctx.regionCostFactor)
 
-  const unitEquipmentUsd = round2(line.cost.unitEquipmentUsd * ctx.regionCostFactor)
-  const extendedEquipmentUsd = round2(line.cost.extendedEquipmentUsd * ctx.regionCostFactor)
+  const unitEquipmentUsd = quoted?.equipment
+    ? line.cost.unitEquipmentUsd
+    : round2(line.cost.unitEquipmentUsd * ctx.regionCostFactor)
+  const extendedEquipmentUsd = quoted?.equipment
+    ? line.cost.extendedEquipmentUsd
+    : round2(line.cost.extendedEquipmentUsd * ctx.regionCostFactor)
   const extendedTotalUsd = round2(extendedMaterialUsd + extendedLaborUsd + extendedEquipmentUsd)
 
   return {
@@ -354,6 +398,415 @@ const SCOPE_LABELS: Readonly<Record<BomCostScope, string>> = {
   service: 'Services & Inspections',
 }
 
+function scoreInjectedPartMatch(line: PascalBomLine, part: CallerInjectedPart): number {
+  const m = part.match
+  if (!m) return 0
+  let score = 0
+  let hasAnySelector = false
+
+  if (m.nodeIds !== undefined) {
+    const wantedNodes = m.nodeIds.map((id) => (typeof id === 'string' ? id.trim() : '')).filter(Boolean)
+    if (wantedNodes.length === 0) return 0
+    hasAnySelector = true
+    const primaryNodes = new Set(line.provenance.nodeIds)
+    const matchedPrimary = wantedNodes.some((id) => primaryNodes.has(id))
+    if (matchedPrimary) {
+      score += 100
+    } else if (m.includeLinkedNodeIds && line.provenance.linkedNodeIds?.length) {
+      const linkedNodes = new Set(line.provenance.linkedNodeIds)
+      if (!wantedNodes.some((id) => linkedNodes.has(id))) return 0
+      score += 50
+    } else {
+      return 0
+    }
+  }
+
+  if (m.sku !== undefined) {
+    const wantedSku = m.sku.trim().toLowerCase()
+    if (!wantedSku) return 0
+    hasAnySelector = true
+    if (line.identity.sku.trim().toLowerCase() !== wantedSku) return 0
+    score += 40
+  }
+
+  if (m.dedupeKey !== undefined) {
+    const wantedDedupe = m.dedupeKey.trim().toLowerCase()
+    if (!wantedDedupe) return 0
+    hasAnySelector = true
+    if ((line.provenance.dedupeKey ?? '').trim().toLowerCase() !== wantedDedupe) return 0
+    score += 20
+  }
+
+  if (m.costScope !== undefined) {
+    hasAnySelector = true
+    if (line.provenance.costScope !== m.costScope) return 0
+    score += 15
+  }
+
+  if (m.csiMasterFormat !== undefined) {
+    const wantedCsi = m.csiMasterFormat.trim()
+    if (!wantedCsi) return 0
+    hasAnySelector = true
+    if (line.classification.csiMasterFormat.trim() !== wantedCsi) return 0
+    score += 10
+  }
+
+  if (m.trade !== undefined) {
+    hasAnySelector = true
+    if (line.classification.trade !== m.trade) return 0
+    score += 5
+  }
+
+  if (m.category !== undefined) {
+    const wantedCat = m.category.trim().toLowerCase()
+    if (!wantedCat) return 0
+    hasAnySelector = true
+    if (line.classification.category.trim().toLowerCase() !== wantedCat) return 0
+    score += 5
+  }
+
+  return hasAnySelector ? score : 0
+}
+
+function bindCallerPartToLine(
+  line: PascalBomLine,
+  bestPart: CallerInjectedPart,
+  diagnostics?: BomDiagnostic[],
+): PascalBomLine {
+  const externalPartId = bestPart.partId.trim()
+  const prod = bestPart.product
+  const nextSku = prod?.sku?.trim() || line.identity.sku
+  const nextName = prod?.name?.trim() || line.identity.name
+  const skuChanged = Boolean(prod && nextSku.toLowerCase() !== line.identity.sku.toLowerCase())
+  const qty = line.cost.quantity
+
+  const hasProdMat =
+    prod?.unitMaterialUsd !== undefined && Number.isFinite(prod.unitMaterialUsd) && prod.unitMaterialUsd >= 0
+  const unitMaterialUsd = hasProdMat ? round2(prod!.unitMaterialUsd!) : line.cost.unitMaterialUsd
+  const extendedMaterialUsd = hasProdMat ? round2(qty * unitMaterialUsd) : line.cost.extendedMaterialUsd
+
+  const hasProdLaborHrs =
+    prod?.laborHoursPerUnit !== undefined && Number.isFinite(prod.laborHoursPerUnit) && prod.laborHoursPerUnit >= 0
+  const laborHoursPerUnit = hasProdLaborHrs ? round3(prod!.laborHoursPerUnit!) : line.cost.laborHoursPerUnit
+  const extendedLaborHours = hasProdLaborHrs ? round2(qty * laborHoursPerUnit) : line.cost.extendedLaborHours
+
+  const hasProdLaborRate =
+    prod?.laborRateUsd !== undefined && Number.isFinite(prod.laborRateUsd) && prod.laborRateUsd >= 0
+  const laborRateUsd = hasProdLaborRate ? round2(prod!.laborRateUsd!) : line.cost.laborRateUsd
+  const extendedLaborUsd =
+    hasProdLaborHrs || hasProdLaborRate ? round2(extendedLaborHours * laborRateUsd) : line.cost.extendedLaborUsd
+
+  const hasProdEquip =
+    prod?.unitEquipmentUsd !== undefined && Number.isFinite(prod.unitEquipmentUsd) && prod.unitEquipmentUsd >= 0
+  const unitEquipmentUsd = hasProdEquip ? round2(prod!.unitEquipmentUsd!) : line.cost.unitEquipmentUsd
+  const extendedEquipmentUsd = hasProdEquip ? round2(qty * unitEquipmentUsd) : line.cost.extendedEquipmentUsd
+
+  const extendedTotalUsd = round2(extendedMaterialUsd + extendedLaborUsd + extendedEquipmentUsd)
+
+  const baseTemporal = line.temporal ?? inferBomTemporalMetadata(line.classification, line.provenance.costScope)
+  const nextLeadTimeDays =
+    prod?.leadTimeDays !== undefined && Number.isInteger(prod.leadTimeDays) && prod.leadTimeDays >= 0
+      ? prod.leadTimeDays
+      : baseTemporal.leadTimeDays
+  const trimmedValidFrom = bestPart.validFrom?.trim()
+  const nextTemporal = {
+    ...baseTemporal,
+    leadTimeDays: nextLeadTimeDays,
+    orderByDay: baseTemporal.plannedStartDay - nextLeadTimeDays,
+    ...(trimmedValidFrom ? { validFrom: trimmedValidFrom } : {}),
+  }
+
+  const mergedNotes = dedupeStrings([
+    ...(line.notes ? [line.notes] : []),
+    ...(bestPart.notes?.trim() ? [bestPart.notes.trim()] : []),
+  ]).join('; ')
+
+  const nextIdentity = skuChanged
+    ? {
+        sku: nextSku,
+        name: nextName,
+        ...(prod?.manufacturer?.trim() ? { manufacturer: prod.manufacturer.trim() } : {}),
+        ...(prod?.series?.trim() ? { series: prod.series.trim() } : {}),
+        ...(prod?.nominalCallout?.trim()
+          ? { nominalCallout: prod.nominalCallout.trim() }
+          : line.identity.nominalCallout
+            ? { nominalCallout: line.identity.nominalCallout }
+            : {}),
+        ...(prod?.cadSlug?.trim() ? { cadSlug: prod.cadSlug.trim() } : {}),
+        ...(prod?.pascalSkuId?.trim() ? { pascalSkuId: prod.pascalSkuId.trim() } : {}),
+        ...(line.identity.codeRef ? { codeRef: line.identity.codeRef } : {}),
+        ...(prod?.specUrl?.trim() ? { specUrl: prod.specUrl.trim() } : {}),
+      }
+    : {
+        ...line.identity,
+        sku: nextSku,
+        name: nextName,
+        ...(prod?.manufacturer?.trim() ? { manufacturer: prod.manufacturer.trim() } : {}),
+        ...(prod?.series?.trim() ? { series: prod.series.trim() } : {}),
+        ...(prod?.nominalCallout?.trim() ? { nominalCallout: prod.nominalCallout.trim() } : {}),
+        ...(prod?.cadSlug?.trim() ? { cadSlug: prod.cadSlug.trim() } : {}),
+        ...(prod?.pascalSkuId?.trim() ? { pascalSkuId: prod.pascalSkuId.trim() } : {}),
+        ...(prod?.specUrl?.trim() ? { specUrl: prod.specUrl.trim() } : {}),
+      }
+
+  const nextPartRef = skuChanged
+    ? {
+        canonicalPartId: externalPartId,
+        externalPartId,
+        ...(line.partRef?.ontologyConcept ? { ontologyConcept: line.partRef.ontologyConcept } : {}),
+        ...(prod?.externalProductId?.trim() ? { externalProductId: prod.externalProductId.trim() } : {}),
+        ...(prod?.productSource?.trim() ? { productSource: prod.productSource.trim() } : {}),
+        ...(bestPart.revisionId?.trim()
+          ? { revisionId: bestPart.revisionId.trim() }
+          : line.partRef?.revisionId
+            ? { revisionId: line.partRef.revisionId }
+            : {}),
+      }
+    : {
+        ...line.partRef,
+        canonicalPartId: externalPartId,
+        externalPartId,
+        ...(prod?.externalProductId?.trim() ? { externalProductId: prod.externalProductId.trim() } : {}),
+        ...(prod?.productSource?.trim() ? { productSource: prod.productSource.trim() } : {}),
+        ...(bestPart.revisionId?.trim() ? { revisionId: bestPart.revisionId.trim() } : {}),
+      }
+
+  const boundLine: PascalBomLine = {
+    ...line,
+    lineId: `${line.provenance.sourcePlugin}:${line.provenance.costScope}:${externalPartId}`,
+    identity: nextIdentity,
+    cost: {
+      ...line.cost,
+      unitMaterialUsd,
+      extendedMaterialUsd,
+      laborHoursPerUnit,
+      extendedLaborHours,
+      laborRateUsd,
+      extendedLaborUsd,
+      unitEquipmentUsd,
+      extendedEquipmentUsd,
+      extendedTotalUsd,
+    },
+    temporal: nextTemporal,
+    partRef: nextPartRef,
+    ...(mergedNotes ? { notes: mergedNotes } : {}),
+  }
+
+  if (hasProdMat || hasProdLaborRate || hasProdEquip) {
+    CALLER_QUOTED_PRICE_FLAGS.set(boundLine, {
+      material: hasProdMat,
+      laborRate: hasProdLaborRate,
+      equipment: hasProdEquip,
+    })
+  }
+
+  if (diagnostics) {
+    diagnostics.push({
+      severity: 'info',
+      code: 'EXTERNAL_PART_BOUND',
+      plugin: line.provenance.sourcePlugin,
+      message: `Bound caller part "${externalPartId}" (${nextSku}: ${nextName}) onto ${line.provenance.sourcePlugin} line.`,
+      nodeIds: line.provenance.nodeIds,
+    })
+  }
+
+  return boundLine
+}
+
+function applyCallerInjectedPartsInternal(
+  lines: readonly PascalBomLine[],
+  injectedParts: readonly CallerInjectedPart[],
+  diagnostics?: BomDiagnostic[],
+): PascalBomLine[] {
+  const validParts = injectedParts.filter((p) => typeof p.partId === 'string' && p.partId.trim().length > 0)
+  if (validParts.length === 0) return [...lines]
+
+  // Greedy highest-score-first 1:1 assignment (tie-breaking by costScope priority before index)
+  const candidates: { lineIdx: number; partIdx: number; score: number; scopePriority: number }[] = []
+  for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
+    const line = lines[lineIdx]!
+    if (line.cost.quantity <= 0) continue
+    const scopePriority = INJECTION_SCOPE_PRIORITY[line.provenance.costScope] ?? 0
+    for (let partIdx = 0; partIdx < validParts.length; partIdx++) {
+      const score = scoreInjectedPartMatch(line, validParts[partIdx]!)
+      if (score > 0) {
+        candidates.push({ lineIdx, partIdx, score, scopePriority })
+      }
+    }
+  }
+
+  candidates.sort(
+    (a, b) =>
+      b.score - a.score ||
+      b.scopePriority - a.scopePriority ||
+      a.lineIdx - b.lineIdx ||
+      a.partIdx - b.partIdx,
+  )
+
+  const assignedPartByLine = new Map<number, CallerInjectedPart>()
+  const consumedPartIds = new Set<string>()
+  for (const c of candidates) {
+    if (assignedPartByLine.has(c.lineIdx)) continue
+    const part = validParts[c.partIdx]!
+    const partId = part.partId.trim()
+    if (!part.allowMultipleMatches && consumedPartIds.has(partId)) continue
+    assignedPartByLine.set(c.lineIdx, part)
+    if (!part.allowMultipleMatches) consumedPartIds.add(partId)
+  }
+
+  return lines.map((line, idx) => {
+    const part = assignedPartByLine.get(idx)
+    return part ? bindCallerPartToLine(line, part, diagnostics) : line
+  })
+}
+
+/**
+ * Bind caller-owned part IDs and chosen products (e.g., from a 3rd-party estimate workflow)
+ * onto generated trade BOM lines instead of relying on plugin-minted part IDs / default SKUs.
+ */
+export function applyCallerInjectedParts(
+  lines: readonly PascalBomLine[],
+  injectedParts: readonly CallerInjectedPart[],
+  diagnostics?: BomDiagnostic[],
+): PascalBomLine[] {
+  return applyCallerInjectedPartsInternal(lines, injectedParts, diagnostics)
+}
+
+/**
+ * Convenience wrapper for single-trade plugin consumers: bind caller-owned part IDs
+ * and chosen products directly onto a `PascalBomFragment`.
+ */
+export function applyCallerInjectedPartsToFragment(
+  fragment: PascalBomFragment,
+  injectedParts: readonly CallerInjectedPart[],
+): PascalBomFragment {
+  const nextDiagnostics: BomDiagnostic[] = [...(fragment.diagnostics ?? [])]
+  const boundLines = applyCallerInjectedParts(fragment.lines, injectedParts, nextDiagnostics)
+  const effectiveLaborIncluded =
+    fragment.laborIncluded || boundLines.some((l) => l.cost.extendedLaborHours > 0 || l.cost.extendedLaborUsd > 0)
+  return {
+    ...fragment,
+    laborIncluded: effectiveLaborIncluded,
+    lines: boundLines,
+    diagnostics: nextDiagnostics,
+  }
+}
+
+function resolvePartTrackingKey(line: PascalBomLine): string {
+  const ext = line.partRef?.externalPartId?.trim()
+  if (ext) return `ext:${ext}`
+  const canon = line.partRef?.canonicalPartId?.trim()
+  if (canon) return `part:${line.provenance.sourcePlugin}:${line.provenance.costScope}:${canon}:${line.cost.unit}`
+  return `line:${line.lineId}`
+}
+
+/**
+ * Reconcile a new set of active BOM lines against a previous BOM snapshot without deleting
+ * removed parts. Any previously active part absent from `nextActiveLines` is preserved in
+ * `supersededLines` with `temporal.status = 'superseded'`, `temporal.validTo = supersededAt`,
+ * and `provenance.supersededAt = supersededAt`. Previously superseded history is retained.
+ */
+export function reconcileSupersededParts(
+  previous: Pick<PascalBomDocument, 'lines' | 'supersededLines'>,
+  nextActiveLines: readonly PascalBomLine[],
+  currentSupersededLines: readonly PascalBomLine[],
+  options: {
+    readonly supersededAt: string
+    readonly diagnostics?: BomDiagnostic[]
+  },
+): PascalBomLine[] {
+  const { supersededAt, diagnostics } = options
+  const prevActiveKeys = new Set(previous.lines.map(resolvePartTrackingKey))
+  const prevSupersededKeys = new Set(previous.supersededLines.map(resolvePartTrackingKey))
+  const activeKeys = new Set(nextActiveLines.map(resolvePartTrackingKey))
+  const currentSupersededKeys = new Set(currentSupersededLines.map(resolvePartTrackingKey))
+  const newlyAddedActiveLines = nextActiveLines.filter((l) => !prevActiveKeys.has(resolvePartTrackingKey(l)))
+
+  const result: PascalBomLine[] = []
+  const seenHistorical = new Set<string>()
+
+  const pushUnique = (line: PascalBomLine) => {
+    const key = `${resolvePartTrackingKey(line)}::${line.provenance.supersededAt ?? line.temporal?.validTo ?? ''}`
+    if (seenHistorical.has(key)) return
+    seenHistorical.add(key)
+    result.push(line)
+  }
+
+  // 1. Carry forward previously superseded history (append-only audit trail)
+  for (const prevSup of previous.supersededLines) {
+    pushUnique(prevSup)
+  }
+
+  // 2. Include newly superseded lines from the current merge (skip allowances that remained
+  //    continuously superseded since an earlier revision to prevent unbounded duplicate growth)
+  for (const curSup of currentSupersededLines) {
+    const partKey = resolvePartTrackingKey(curSup)
+    if (!prevActiveKeys.has(partKey) && prevSupersededKeys.has(partKey)) continue
+    pushUnique(curSup)
+  }
+
+  // 3. Soft-mark any previously active part that was removed or replaced in this revision
+  for (const prevLine of previous.lines) {
+    const key = resolvePartTrackingKey(prevLine)
+    if (activeKeys.has(key) || currentSupersededKeys.has(key)) continue
+
+    // Only attribute replacement to a *newly added* active line (never an already-existing survivor),
+    // and never match dedupeKey across disjoint non-empty nodeIds.
+    const prevNodeSet = new Set(prevLine.provenance.nodeIds)
+    const replacement = newlyAddedActiveLines.find((candidate) => {
+      const candNodeIds = candidate.provenance.nodeIds
+      if (prevNodeSet.size > 0 && candNodeIds.some((id) => prevNodeSet.has(id))) {
+        return true
+      }
+      const hasDisjointNodes = prevNodeSet.size > 0 && candNodeIds.length > 0
+      if (
+        !hasDisjointNodes &&
+        prevLine.provenance.dedupeKey &&
+        candidate.provenance.dedupeKey &&
+        prevLine.provenance.dedupeKey === candidate.provenance.dedupeKey
+      ) {
+        return true
+      }
+      return false
+    })
+
+    const baseTemporal =
+      prevLine.temporal ?? inferBomTemporalMetadata(prevLine.classification, prevLine.provenance.costScope)
+    const reason = replacement
+      ? `Replaced by ${replacement.partRef?.externalPartId ?? replacement.identity.sku} (${replacement.identity.name}) at ${supersededAt}`
+      : `Removed from active BOM at ${supersededAt}`
+
+    const archived: PascalBomLine = {
+      ...prevLine,
+      provenance: {
+        ...prevLine.provenance,
+        ...(replacement ? { supersededByLineId: replacement.lineId } : {}),
+        supersededReason: reason,
+        supersededAt,
+      },
+      temporal: {
+        ...baseTemporal,
+        status: 'superseded',
+        validTo: supersededAt,
+      },
+    }
+
+    pushUnique(archived)
+
+    if (diagnostics) {
+      diagnostics.push({
+        severity: 'info',
+        code: 'PART_REMOVED_SUPERSEDED',
+        plugin: prevLine.provenance.sourcePlugin,
+        message: `${prevLine.partRef?.externalPartId ?? prevLine.identity.sku} (${prevLine.identity.name}): ${reason}.`,
+        nodeIds: prevLine.provenance.nodeIds,
+      })
+    }
+  }
+
+  return result
+}
+
 /**
  * Merge BOM fragments from any combination of Pascal plugins into a single canonical
  * `PascalBomDocument` with scope-aware deduplication, single-pass markup/tax, and 6-facet rollups.
@@ -362,6 +815,8 @@ export function mergePascalBoms(
   fragments: readonly PascalBomFragment[],
   options: MergeBomOptions = {},
 ): PascalBomDocument {
+  const generatedAt = options.generatedAt ?? new Date().toISOString()
+  const supersededAt = options.supersededAt ?? generatedAt
   const dedupePolicy = options.dedupePolicy ?? 'supersede-allowances'
   const regionCostFactor =
     typeof options.regionCostFactor === 'number' && Number.isFinite(options.regionCostFactor) && options.regionCostFactor > 0
@@ -389,18 +844,34 @@ export function mergePascalBoms(
     readonly lineCount: number
   }[] = []
 
+  const fragSlices: { readonly frag: PascalBomFragment; readonly start: number; readonly count: number }[] = []
+  const allValidLines: PascalBomLine[] = []
   for (const frag of fragments) {
     if (frag.diagnostics) {
       for (const d of frag.diagnostics) diagnostics.push(d)
     }
     const validFragLines = frag.lines.filter((l) => l.cost.quantity > 0)
+    fragSlices.push({ frag, start: allValidLines.length, count: validFragLines.length })
+    for (const l of validFragLines) allValidLines.push(l)
+  }
+
+  const globallyBoundLines =
+    options.injectedParts && options.injectedParts.length > 0
+      ? applyCallerInjectedPartsInternal(allValidLines, options.injectedParts, diagnostics)
+      : allValidLines
+
+  for (const slice of fragSlices) {
+    const { frag, start, count } = slice
+    const boundFragLines = globallyBoundLines.slice(start, start + count)
+    const effectiveLaborIncluded =
+      frag.laborIncluded || boundFragLines.some((l) => l.cost.extendedLaborHours > 0 || l.cost.extendedLaborUsd > 0)
     pluginsIncluded.push({
       plugin: frag.plugin,
       ...(frag.pluginVersion ? { pluginVersion: frag.pluginVersion } : {}),
-      laborIncluded: frag.laborIncluded,
-      lineCount: validFragLines.length,
+      laborIncluded: effectiveLaborIncluded,
+      lineCount: boundFragLines.length,
     })
-    if (!frag.laborIncluded && validFragLines.length > 0) {
+    if (!effectiveLaborIncluded && boundFragLines.length > 0) {
       diagnostics.push({
         severity: 'info',
         code: 'LABOR_EXCLUDED_PLUGIN',
@@ -408,8 +879,8 @@ export function mergePascalBoms(
         message: `${frag.plugin} emits material-only costs (laborHours=0).`,
       })
     }
-    for (const line of validFragLines) {
-      const priced = applyPricingContextToLine(line, pricingContext)
+    for (const line of boundFragLines) {
+      const priced = applyPricingContextToLine(line, pricingContext, CALLER_QUOTED_PRICE_FLAGS.get(line))
       if (priced.cost.extendedTotalUsd === 0) {
         diagnostics.push({
           severity: 'warning',
@@ -486,6 +957,8 @@ export function mergePascalBoms(
       const consumeFromEntry = (entry: FinishEntry, maxQty: number, reason: string) => {
         if (uncoveredQty <= 0 || entry.remainingQty <= 0 || maxQty <= 0) return
         if (entry.line.cost.unit !== line.cost.unit) return
+        // Never allow an unbound default finish-sku to wipe out a caller-bound external part
+        if (line.partRef?.externalPartId && !entry.line.partRef?.externalPartId) return
         const take = round3(Math.min(uncoveredQty, entry.remainingQty, maxQty))
         if (take <= 0) return
         entry.remainingQty = round3(entry.remainingQty - take)
@@ -586,6 +1059,8 @@ export function mergePascalBoms(
       const reason = firstReason ?? `Superseded by finish SKU ${supersedingSkus.join(', ')}`
 
       // 1. Archive the superseded material allowance for full auditability
+      const baseSupersededTemporal =
+        line.temporal ?? inferBomTemporalMetadata(line.classification, line.provenance.costScope)
       const archivedSuperseded: PascalBomLine = {
         ...line,
         cost: {
@@ -603,6 +1078,12 @@ export function mergePascalBoms(
           ...line.provenance,
           supersededByLineId: firstSupersedingLineId,
           supersededReason: reason,
+          supersededAt,
+        },
+        temporal: {
+          ...baseSupersededTemporal,
+          status: 'superseded',
+          validTo: supersededAt,
         },
       }
       if (firstSupersedingLineRef) {
@@ -685,6 +1166,7 @@ export function mergePascalBoms(
     const key = [
       line.provenance.sourcePlugin,
       line.provenance.costScope,
+      line.partRef?.externalPartId ?? '',
       line.identity.sku.toUpperCase(),
       line.classification.csiMasterFormat,
       line.cost.unit,
@@ -799,7 +1281,13 @@ export function mergePascalBoms(
       ? { ...s, provenance: { ...s.provenance, supersededByLineId: resolvedFinalId } }
       : s
   })
-  const uniqueSupersededLines = disambiguateLineIds(remappedSuperseded)
+  const reconciledSuperseded = options.previousDocument
+    ? reconcileSupersededParts(options.previousDocument, lines, remappedSuperseded, {
+        supersededAt,
+        diagnostics,
+      })
+    : remappedSuperseded
+  const uniqueSupersededLines = disambiguateLineIds(reconciledSuperseded)
 
   // Stage 4 & 5: Single-pass totals + 6-facet rollups (null-prototype maps)
   const byTradeMap: Record<string, MutableRollup> = Object.create(null)
@@ -925,7 +1413,7 @@ export function mergePascalBoms(
   const document: PascalBomDocument = {
     $schema: PASCAL_BOM_SCHEMA_URI,
     schemaVersion: PASCAL_BOM_SCHEMA_VERSION,
-    generatedAt: options.generatedAt ?? new Date().toISOString(),
+    generatedAt,
     ...(options.project ? { project: options.project } : {}),
     pricingContext,
     pluginsIncluded,

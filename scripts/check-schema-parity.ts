@@ -90,6 +90,8 @@ if (
     'ALLOWANCE_SUPERSEDED',
     'UNMAPPED_CSI_FALLBACK',
     'LABOR_EXCLUDED_PLUGIN',
+    'EXTERNAL_PART_BOUND',
+    'PART_REMOVED_SUPERSEDED',
   ])
 ) {
   failures.push('JSON Schema BomDiagnostic.code enum drifted.')

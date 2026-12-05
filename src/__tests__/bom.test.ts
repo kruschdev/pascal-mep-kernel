@@ -3,6 +3,8 @@ import {
   PASCAL_BOM_JSON_SCHEMA,
   PASCAL_BOM_SCHEMA_URI,
   PASCAL_BOM_SCHEMA_VERSION,
+  applyCallerInjectedParts,
+  applyCallerInjectedPartsToFragment,
   applyScenePatch,
   assertValidPascalBomDocument,
   build4dSchedule,
@@ -20,6 +22,7 @@ import {
   parseBomSchemaVersion,
   planCatalogSwapPatch,
   projectSceneToCatalogTables,
+  reconcileSupersededParts,
   resolveClassification,
   sanitizeBomCsvCell,
   sliceBomAtDay,
@@ -871,5 +874,593 @@ describe('@kruschdev/pascal-mep-kernel/bom (Layer 4)', () => {
     expect(validatePascalBomDocument(dupLineDoc).valid).toBe(false)
     const dupProj = projectSceneToCatalogTables(dupLineDoc as any, {})
     expect(new Set(dupProj.instances.map((i) => i.instanceKey)).size).toBe(dupProj.instances.length)
+  })
+
+  test('accepts caller-injected part IDs & chosen products without minting plugin IDs, and keeps distinct external part IDs separate', () => {
+    const wcLine1 = createBomLine({
+      sourcePlugin: 'pascal-plugin-plumbing',
+      trade: 'plumbing',
+      category: 'Fixtures',
+      costScope: 'allowance',
+      csiMasterFormat: '22 41 13',
+      sku: 'PLB-WC-STD',
+      name: 'Generic Water Closet Allowance',
+      quantity: 1,
+      unit: 'ea',
+      unitMaterialUsd: 250,
+      laborHoursPerUnit: 2,
+      laborRateUsd: 110,
+      nodeIds: ['node-wc-bath-1'],
+      rooms: ['Primary Bath'],
+      dedupeKey: 'fixture-wc',
+    })
+    const wcLine2 = createBomLine({
+      sourcePlugin: 'pascal-plugin-plumbing',
+      trade: 'plumbing',
+      category: 'Fixtures',
+      costScope: 'allowance',
+      csiMasterFormat: '22 41 13',
+      sku: 'PLB-WC-STD',
+      name: 'Generic Water Closet Allowance',
+      quantity: 1,
+      unit: 'ea',
+      unitMaterialUsd: 250,
+      laborHoursPerUnit: 2,
+      laborRateUsd: 110,
+      nodeIds: ['node-wc-bath-2'],
+      rooms: ['Guest Bath'],
+      dedupeKey: 'fixture-wc',
+    })
+
+    const injectedParts = [
+      {
+        partId: 'est-part-001',
+        match: { nodeIds: ['node-wc-bath-1'] },
+        product: {
+          sku: 'TOTO-MS854114E',
+          name: 'TOTO Ultramax II One-Piece Toilet',
+          manufacturer: 'TOTO',
+          unitMaterialUsd: 640,
+          leadTimeDays: 14,
+          externalProductId: 'erp-prod-9910',
+          productSource: 'estimate-workflow',
+        },
+        revisionId: 'est-rev-1',
+        validFrom: '2026-12-05T10:00:00Z',
+        notes: 'Injected from 3rd-party estimate',
+      },
+      {
+        partId: 'est-part-002',
+        match: { nodeIds: ['node-wc-bath-2'] },
+        product: {
+          sku: 'TOTO-MS854114E',
+          name: 'TOTO Ultramax II One-Piece Toilet',
+          manufacturer: 'TOTO',
+          unitMaterialUsd: 640,
+          leadTimeDays: 14,
+          externalProductId: 'erp-prod-9910',
+          productSource: 'estimate-workflow',
+        },
+        revisionId: 'est-rev-1',
+      },
+    ]
+
+    // 1. Direct single-fragment helper works without running full multi-trade merge
+    const boundFrag = applyCallerInjectedPartsToFragment(
+      { plugin: 'pascal-plugin-plumbing', laborIncluded: true, lines: [wcLine1, wcLine2] },
+      injectedParts,
+    )
+    expect(boundFrag.lines.map((l) => l.partRef?.externalPartId)).toEqual(['est-part-001', 'est-part-002'])
+    expect(boundFrag.lines[0]?.identity.sku).toBe('TOTO-MS854114E')
+    expect(boundFrag.lines[0]?.cost.extendedMaterialUsd).toBe(640)
+    expect(boundFrag.diagnostics?.filter((d) => d.code === 'EXTERNAL_PART_BOUND').length).toBe(2)
+
+    // 2. Full mergePascalBoms keeps distinct caller partIds separate (not collapsed into one SKU bucket)
+    const doc = mergePascalBoms(
+      [{ plugin: 'pascal-plugin-plumbing', laborIncluded: true, lines: [wcLine1, wcLine2] }],
+      {
+        generatedAt: '2026-12-05T10:00:00Z',
+        injectedParts,
+      },
+    )
+    expect(doc.lines.length).toBe(2)
+    expect(doc.lines.map((l) => l.partRef?.externalPartId).sort()).toEqual(['est-part-001', 'est-part-002'])
+    expect(doc.lines.map((l) => l.partRef?.canonicalPartId).sort()).toEqual(['est-part-001', 'est-part-002'])
+    expect(doc.lines[0]?.partRef?.externalProductId).toBe('erp-prod-9910')
+    expect(doc.lines[0]?.partRef?.productSource).toBe('estimate-workflow')
+    expect(doc.summary.materialSubtotalUsd).toBe(1280)
+
+    // 3. Relational catalog projection preserves caller partIds verbatim
+    const proj = projectSceneToCatalogTables(doc, { sceneId: 'home-1', revisionId: 'est-rev-1' })
+    expect(proj.parts.map((p) => p.partId).sort()).toEqual(['est-part-001', 'est-part-002'])
+
+    // 4. Empty/selectorless caller parts are safely ignored
+    expect(applyCallerInjectedParts([wcLine1], [{ partId: 'est-orphan' }])[0]?.partRef?.externalPartId).toBeUndefined()
+  })
+
+  test('marks removed & replaced parts as superseded with ISO timestamps instead of deleting them, preserving multi-revision history', () => {
+    const rev1LineA = createBomLine({
+      sourcePlugin: 'pascal-plugin-electrical',
+      trade: 'electrical',
+      category: 'Panel',
+      costScope: 'assembly',
+      csiMasterFormat: '26 24 16',
+      sku: 'SQD-HOM200',
+      name: 'Square D 200A Main Panel',
+      quantity: 1,
+      unit: 'ea',
+      unitMaterialUsd: 420,
+      nodeIds: ['node-panel-1'],
+      partRef: { externalPartId: 'est-elc-panel-1' },
+    })
+    const rev1LineB = createBomLine({
+      sourcePlugin: 'pascal-plugin-electrical',
+      trade: 'electrical',
+      category: 'EV Charger',
+      costScope: 'finish-sku',
+      csiMasterFormat: '26 27 26',
+      sku: 'CHRG-EV-48A',
+      name: '48A Level 2 EV Charger',
+      quantity: 1,
+      unit: 'ea',
+      unitMaterialUsd: 699,
+      nodeIds: ['node-ev-1'],
+      partRef: { externalPartId: 'est-elc-ev-1' },
+    })
+
+    const rev1 = mergePascalBoms(
+      [{ plugin: 'pascal-plugin-electrical', laborIncluded: false, lines: [rev1LineA, rev1LineB] }],
+      { generatedAt: '2026-12-05T09:00:00Z', project: { revisionId: 'rev-1' } },
+    )
+    expect(rev1.lines.length).toBe(2)
+    expect(rev1.supersededLines.length).toBe(0)
+
+    // Rev 2: EV charger is removed completely, and Panel is replaced on same node by a 400A panel
+    const rev2PanelReplacement = createBomLine({
+      sourcePlugin: 'pascal-plugin-electrical',
+      trade: 'electrical',
+      category: 'Panel',
+      costScope: 'assembly',
+      csiMasterFormat: '26 24 16',
+      sku: 'SQD-QO400',
+      name: 'Square D 400A Main Panel',
+      quantity: 1,
+      unit: 'ea',
+      unitMaterialUsd: 1150,
+      nodeIds: ['node-panel-1'],
+      partRef: { externalPartId: 'est-elc-panel-2' },
+    })
+    const rev2Ts = '2026-12-05T11:30:00Z'
+    const rev2 = mergePascalBoms(
+      [{ plugin: 'pascal-plugin-electrical', laborIncluded: false, lines: [rev2PanelReplacement] }],
+      {
+        generatedAt: rev2Ts,
+        project: { revisionId: 'rev-2' },
+        previousDocument: rev1,
+        supersededAt: rev2Ts,
+      },
+    )
+
+    expect(rev2.lines.length).toBe(1)
+    expect(rev2.lines[0]?.partRef?.externalPartId).toBe('est-elc-panel-2')
+    expect(rev2.supersededLines.length).toBe(2)
+
+    const supPanel = rev2.supersededLines.find((l) => l.partRef?.externalPartId === 'est-elc-panel-1')
+    const supEv = rev2.supersededLines.find((l) => l.partRef?.externalPartId === 'est-elc-ev-1')
+    expect(supPanel?.temporal?.status).toBe('superseded')
+    expect(supPanel?.temporal?.validTo).toBe(rev2Ts)
+    expect(supPanel?.provenance.supersededAt).toBe(rev2Ts)
+    expect(supPanel?.provenance.supersededByLineId).toBe(rev2.lines[0]?.lineId)
+    expect(supPanel?.provenance.supersededReason).toContain('Replaced by est-elc-panel-2')
+
+    expect(supEv?.temporal?.status).toBe('superseded')
+    expect(supEv?.temporal?.validTo).toBe(rev2Ts)
+    expect(supEv?.provenance.supersededAt).toBe(rev2Ts)
+    expect(supEv?.provenance.supersededByLineId).toBeUndefined()
+    expect(supEv?.provenance.supersededReason).toContain('Removed from active BOM')
+
+    expect(rev2.diagnostics.filter((d) => d.code === 'PART_REMOVED_SUPERSEDED').length).toBe(2)
+
+    // Rev 3: Re-merging with no further removals preserves Rev 2 superseded history without duplicating it
+    const rev3Ts = '2026-12-05T14:00:00Z'
+    const rev3 = mergePascalBoms(
+      [{ plugin: 'pascal-plugin-electrical', laborIncluded: false, lines: [rev2PanelReplacement] }],
+      {
+        generatedAt: rev3Ts,
+        project: { revisionId: 'rev-3' },
+        previousDocument: rev2,
+        supersededAt: rev3Ts,
+      },
+    )
+    expect(rev3.lines.length).toBe(1)
+    expect(rev3.supersededLines.length).toBe(2)
+    expect(rev3.supersededLines.every((l) => l.provenance.supersededAt === rev2Ts)).toBe(true)
+
+    // Direct reconcileSupersededParts + validator checks
+    const directSup = reconcileSupersededParts(rev1, [rev2PanelReplacement], [], { supersededAt: rev2Ts })
+    expect(directSup.length).toBe(2)
+
+    // Validator rejects malformed supersededAt or empty externalPartId
+    const badSupTsDoc = {
+      ...rev2,
+      supersededLines: [
+        {
+          ...rev2.supersededLines[0]!,
+          provenance: { ...rev2.supersededLines[0]!.provenance, supersededAt: 'not-a-timestamp' },
+        },
+        rev2.supersededLines[1]!,
+      ],
+    }
+    expect(validatePascalBomDocument(badSupTsDoc).valid).toBe(false)
+
+    const badExtIdDoc = {
+      ...rev2,
+      lines: [
+        {
+          ...rev2.lines[0]!,
+          partRef: { ...rev2.lines[0]!.partRef!, externalPartId: '' },
+        },
+      ],
+    }
+    expect(validatePascalBomDocument(badExtIdDoc).valid).toBe(false)
+  })
+
+  test('audit-fix regressions (B1..B4, E1, C1): allowance dedupe idempotency, 1:1 injection, zero metadata bleed, accurate removal attribution, firm quotes, and effective laborIncluded', () => {
+    // B1: Re-merging unchanged allowance-deduped fragments across T1 -> T2 -> T3 must not duplicate supersededLines
+    const finishWc = createBomLine({
+      sourcePlugin: 'pascal-plugin-catalog',
+      trade: 'fixtures',
+      category: 'Toilets',
+      costScope: 'finish-sku',
+      csiMasterFormat: '22 41 13',
+      sku: 'KOH-K3999',
+      name: 'Kohler Highline',
+      quantity: 1,
+      unit: 'ea',
+      unitMaterialUsd: 400,
+      nodeIds: ['wc-1'],
+      dedupeKey: 'fixture-wc',
+    })
+    const allowWc = createBomLine({
+      sourcePlugin: 'pascal-plugin-plumbing',
+      trade: 'plumbing',
+      category: 'Fixtures',
+      costScope: 'allowance',
+      csiMasterFormat: '22 41 13',
+      sku: 'PLB-WC-ALLOW',
+      name: 'WC Allowance',
+      quantity: 1,
+      unit: 'ea',
+      unitMaterialUsd: 250,
+      laborHoursPerUnit: 2,
+      laborRateUsd: 110,
+      nodeIds: ['wc-1'],
+      dedupeKey: 'fixture-wc',
+    })
+    const fragsB1 = [
+      { plugin: 'pascal-plugin-catalog' as const, laborIncluded: false, lines: [finishWc] },
+      { plugin: 'pascal-plugin-plumbing' as const, laborIncluded: true, lines: [allowWc] },
+    ]
+    const b1Rev1 = mergePascalBoms(fragsB1, { generatedAt: '2026-12-05T08:00:00Z' })
+    const b1Rev2 = mergePascalBoms(fragsB1, { generatedAt: '2026-12-05T09:00:00Z', previousDocument: b1Rev1 })
+    const b1Rev3 = mergePascalBoms(fragsB1, { generatedAt: '2026-12-05T10:00:00Z', previousDocument: b1Rev2 })
+    expect(b1Rev1.supersededLines.length).toBe(1)
+    expect(b1Rev2.supersededLines.length).toBe(1)
+    expect(b1Rev3.supersededLines.length).toBe(1)
+    expect(b1Rev3.supersededLines[0]?.provenance.supersededAt).toBe('2026-12-05T08:00:00Z')
+
+    // B2 + B3 + E1 + C1:
+    // - Primary nodeId wins over linkedNodeIds (rough-in pipe not hijacked)
+    // - Empty nodeIds: [] fails closed (no wildcard hijack)
+    // - Stale Kohler metadata (manufacturer/series/pascalSkuId/specUrl/cadSlug) does not bleed onto TOTO
+    // - Firm caller-quoted unitMaterialUsd / laborRateUsd is not double-scaled by regionCostFactor / laborRateByTradeUsd
+    // - Caller-injected labor suppresses false LABOR_EXCLUDED_PLUGIN on laborIncluded: false fragment
+    const kohlerLine = createBomLine({
+      sourcePlugin: 'pascal-plugin-catalog',
+      trade: 'fixtures',
+      category: 'Toilets',
+      costScope: 'finish-sku',
+      csiMasterFormat: '22 41 13',
+      sku: 'KOH-K3999',
+      name: 'Kohler Highline',
+      manufacturer: 'Kohler',
+      series: 'Highline',
+      nominalCallout: 'Elongated 1.28 GPF',
+      pascalSkuId: 'pascal-koh-3999',
+      cadSlug: 'kohler-k3999',
+      codeRef: 'IPC 420.1',
+      specUrl: 'https://example.com/kohler',
+      quantity: 1,
+      unit: 'ea',
+      unitMaterialUsd: 400,
+      nodeIds: ['node-wc-1'],
+    })
+    const pexPipeLinked = createBomLine({
+      sourcePlugin: 'pascal-plugin-plumbing',
+      trade: 'plumbing',
+      category: 'Supply Pipe',
+      costScope: 'rough-in',
+      csiMasterFormat: '22 11 16',
+      sku: 'PEX-050',
+      name: '1/2" PEX-A',
+      quantity: 20,
+      unit: 'lf',
+      unitMaterialUsd: 1.5,
+      nodeIds: ['node-pex-1'],
+      linkedNodeIds: ['node-wc-1'],
+    })
+    const boundDoc = mergePascalBoms(
+      [
+        { plugin: 'pascal-plugin-catalog', laborIncluded: false, lines: [kohlerLine] },
+        { plugin: 'pascal-plugin-plumbing', laborIncluded: true, lines: [pexPipeLinked] },
+      ],
+      {
+        generatedAt: '2026-12-05T10:00:00Z',
+        regionCostFactor: 1.5,
+        laborRateByTradeUsd: { fixtures: 200 },
+        injectedParts: [
+          {
+            partId: 'est-toto-1',
+            match: { nodeIds: ['node-wc-1'] },
+            product: {
+              sku: 'TOTO-MS854',
+              name: 'TOTO Ultramax II',
+              manufacturer: 'TOTO',
+              unitMaterialUsd: 640,
+              laborHoursPerUnit: 2,
+              laborRateUsd: 125,
+            },
+          },
+          {
+            partId: 'est-empty-nodes',
+            match: { trade: 'plumbing', nodeIds: [] },
+            product: { sku: 'BAD-WILDCARD', name: 'Should Never Bind', unitMaterialUsd: 9999 },
+          },
+        ],
+      },
+    )
+    const totoLine = boundDoc.lines.find((l) => l.partRef?.externalPartId === 'est-toto-1')
+    const pipeLine = boundDoc.lines.find((l) => l.identity.sku === 'PEX-050')
+    expect(totoLine).toBeDefined()
+    expect(pipeLine?.partRef?.externalPartId).toBeUndefined()
+    expect(pipeLine?.cost.unitMaterialUsd).toBe(2.25) // scaled by 1.5x regionCostFactor
+    // B3: zero metadata bleed from Kohler, while geometric nominalCallout & codeRef preserved
+    expect(totoLine?.identity.manufacturer).toBe('TOTO')
+    expect(totoLine?.identity.series).toBeUndefined()
+    expect(totoLine?.identity.pascalSkuId).toBeUndefined()
+    expect(totoLine?.identity.cadSlug).toBeUndefined()
+    expect(totoLine?.identity.specUrl).toBeUndefined()
+    expect(totoLine?.identity.nominalCallout).toBe('Elongated 1.28 GPF')
+    expect(totoLine?.identity.codeRef).toBe('IPC 420.1')
+    // E1: firm caller-quoted material ($640) & labor rate ($125) preserved verbatim despite regionCostFactor=1.5 & laborRateByTradeUsd=200
+    expect(totoLine?.cost.unitMaterialUsd).toBe(640)
+    expect(totoLine?.cost.extendedMaterialUsd).toBe(640)
+    expect(totoLine?.cost.laborRateUsd).toBe(125)
+    expect(totoLine?.cost.extendedLaborUsd).toBe(250)
+    // C1: catalog plugin gained injected labor -> laborIncluded true & no LABOR_EXCLUDED_PLUGIN diagnostic
+    expect(boundDoc.pluginsIncluded.find((p) => p.plugin === 'pascal-plugin-catalog')?.laborIncluded).toBe(true)
+    expect(boundDoc.diagnostics.some((d) => d.code === 'LABOR_EXCLUDED_PLUGIN')).toBe(false)
+
+    // B4a: Removing bath-2 WC while bath-1 WC survives must NOT attribute bath-1 as replacement
+    const bath1 = createBomLine({
+      sourcePlugin: 'pascal-plugin-plumbing',
+      trade: 'plumbing',
+      category: 'Fixtures',
+      costScope: 'allowance',
+      csiMasterFormat: '22 41 13',
+      sku: 'PLB-WC',
+      name: 'WC',
+      quantity: 1,
+      unit: 'ea',
+      unitMaterialUsd: 250,
+      nodeIds: ['bath-1-wc'],
+      dedupeKey: 'fixture-wc',
+      partRef: { externalPartId: 'est-bath-1' },
+    })
+    const bath2 = createBomLine({
+      sourcePlugin: 'pascal-plugin-plumbing',
+      trade: 'plumbing',
+      category: 'Fixtures',
+      costScope: 'allowance',
+      csiMasterFormat: '22 41 13',
+      sku: 'PLB-WC',
+      name: 'WC',
+      quantity: 1,
+      unit: 'ea',
+      unitMaterialUsd: 250,
+      nodeIds: ['bath-2-wc'],
+      dedupeKey: 'fixture-wc',
+      partRef: { externalPartId: 'est-bath-2' },
+    })
+    const twoBathRev1 = mergePascalBoms(
+      [{ plugin: 'pascal-plugin-plumbing', laborIncluded: true, lines: [bath1, bath2] }],
+      { generatedAt: '2026-12-05T08:00:00Z' },
+    )
+    const oneBathRev2 = mergePascalBoms(
+      [{ plugin: 'pascal-plugin-plumbing', laborIncluded: true, lines: [bath1] }],
+      { generatedAt: '2026-12-05T09:00:00Z', previousDocument: twoBathRev1 },
+    )
+    expect(oneBathRev2.supersededLines.length).toBe(1)
+    expect(oneBathRev2.supersededLines[0]?.provenance.supersededByLineId).toBeUndefined()
+    expect(oneBathRev2.supersededLines[0]?.provenance.supersededReason).toContain('Removed from active BOM')
+
+    // B4b: Non-external lines sharing a SKU across different costScopes are tracked independently (no silent drop)
+    const roughScope = createBomLine({
+      sourcePlugin: 'pascal-plugin-electrical',
+      trade: 'electrical',
+      category: 'Wire',
+      costScope: 'rough-in',
+      csiMasterFormat: '26 05 19',
+      sku: 'NM-12-2',
+      name: '12/2 Romex Rough-In',
+      quantity: 100,
+      unit: 'lf',
+      unitMaterialUsd: 0.75,
+    })
+    const assemblyScope = createBomLine({
+      sourcePlugin: 'pascal-plugin-electrical',
+      trade: 'electrical',
+      category: 'Wire',
+      costScope: 'assembly',
+      csiMasterFormat: '26 05 19',
+      sku: 'NM-12-2',
+      name: '12/2 Romex Whip Assembly',
+      quantity: 10,
+      unit: 'lf',
+      unitMaterialUsd: 0.75,
+    })
+    const scopeRev1 = mergePascalBoms(
+      [{ plugin: 'pascal-plugin-electrical', laborIncluded: false, lines: [roughScope, assemblyScope] }],
+      { generatedAt: '2026-12-05T08:00:00Z' },
+    )
+    const scopeRev2 = mergePascalBoms(
+      [{ plugin: 'pascal-plugin-electrical', laborIncluded: false, lines: [roughScope] }],
+      { generatedAt: '2026-12-05T09:00:00Z', previousDocument: scopeRev1 },
+    )
+    expect(scopeRev2.lines.length).toBe(1)
+    expect(scopeRev2.supersededLines.length).toBe(1)
+    expect(scopeRev2.supersededLines[0]?.provenance.costScope).toBe('assembly')
+  })
+
+  test('phase-4 delta audit regressions (D1..D4): order-independent scope tie-break, protected caller allowance, pre-bound fragment firm quotes & labor, fail-closed blank selectors, clean partRef swap & trimmed validFrom', () => {
+    // D1: Passing [plumbingFrag, catalogFrag] order still binds caller part onto finish-sku (not wiped out by Stage 2)
+    const allowWc = createBomLine({
+      sourcePlugin: 'pascal-plugin-plumbing',
+      trade: 'plumbing',
+      category: 'Fixtures',
+      costScope: 'allowance',
+      csiMasterFormat: '22 41 13',
+      sku: 'PLB-WC-ALLOW',
+      name: 'WC Allowance',
+      quantity: 1,
+      unit: 'ea',
+      unitMaterialUsd: 250,
+      nodeIds: ['wc-1'],
+      dedupeKey: 'fixture-wc',
+    })
+    const finishWc = createBomLine({
+      sourcePlugin: 'pascal-plugin-catalog',
+      trade: 'fixtures',
+      category: 'Toilets',
+      costScope: 'finish-sku',
+      csiMasterFormat: '22 41 13',
+      sku: 'KOH-K3999',
+      name: 'Kohler Highline',
+      quantity: 1,
+      unit: 'ea',
+      unitMaterialUsd: 400,
+      nodeIds: ['wc-1'],
+      dedupeKey: 'fixture-wc',
+      partRef: {
+        canonicalPartId: 'part:224113:KOH-K3999',
+        ontologyConcept: 'concept:fixture:wc',
+        equivalentSkus: ['KOH-K3999-RA'],
+        externalProductId: 'koh-erp-1',
+        productSource: 'catalog-default',
+      },
+    })
+    const d1Doc = mergePascalBoms(
+      [
+        { plugin: 'pascal-plugin-plumbing', laborIncluded: true, lines: [allowWc] },
+        { plugin: 'pascal-plugin-catalog', laborIncluded: false, lines: [finishWc] },
+      ],
+      {
+        generatedAt: '2026-12-05T12:00:00Z',
+        injectedParts: [
+          {
+            partId: 'est-toto-d1',
+            match: { nodeIds: ['wc-1'] },
+            product: { sku: 'TOTO-MS854', name: 'TOTO Ultramax II', unitMaterialUsd: 640 },
+            validFrom: '  2026-12-05T12:00:00Z  ',
+          },
+        ],
+      },
+    )
+    const activeToto = d1Doc.lines.find((l) => l.partRef?.externalPartId === 'est-toto-d1')
+    expect(activeToto).toBeDefined()
+    expect(activeToto?.provenance.costScope).toBe('finish-sku')
+    expect(activeToto?.cost.unitMaterialUsd).toBe(640)
+    // D4: stale SKU partRef fields stripped on skuChanged, ontologyConcept preserved, validFrom trimmed
+    expect(activeToto?.partRef?.ontologyConcept).toBe('concept:fixture:wc')
+    expect(activeToto?.partRef?.equivalentSkus).toBeUndefined()
+    expect(activeToto?.partRef?.externalProductId).toBeUndefined()
+    expect(activeToto?.partRef?.productSource).toBeUndefined()
+    expect(activeToto?.temporal?.validFrom).toBe('2026-12-05T12:00:00Z')
+
+    // D1b: Even when caller explicitly targets costScope: 'allowance', an unbound default finish-sku cannot wipe it out
+    const d1ExplicitAllow = mergePascalBoms(
+      [
+        { plugin: 'pascal-plugin-plumbing', laborIncluded: true, lines: [allowWc] },
+        { plugin: 'pascal-plugin-catalog', laborIncluded: false, lines: [finishWc] },
+      ],
+      {
+        generatedAt: '2026-12-05T12:00:00Z',
+        injectedParts: [
+          {
+            partId: 'est-allow-keep',
+            match: { nodeIds: ['wc-1'], costScope: 'allowance' },
+            product: { sku: 'TOTO-ALLOW', name: 'Caller Allowance Override', unitMaterialUsd: 550 },
+          },
+        ],
+      },
+    )
+    expect(d1ExplicitAllow.lines.some((l) => l.partRef?.externalPartId === 'est-allow-keep')).toBe(true)
+    expect(d1ExplicitAllow.supersededLines.some((l) => l.partRef?.externalPartId === 'est-allow-keep')).toBe(false)
+
+    // D2: Pre-bound fragment via applyCallerInjectedPartsToFragment preserves firm quotes, updates laborIncluded, and skips qty=0 lines
+    const zeroQtyLine = createBomLine({
+      sourcePlugin: 'pascal-plugin-catalog',
+      trade: 'fixtures',
+      category: 'Toilets',
+      costScope: 'finish-sku',
+      csiMasterFormat: '22 41 13',
+      sku: 'KOH-K3999',
+      name: 'Zero Qty Ghost',
+      quantity: 0,
+      unit: 'ea',
+      unitMaterialUsd: 400,
+      nodeIds: ['wc-1'],
+    })
+    const preBoundFrag = applyCallerInjectedPartsToFragment(
+      { plugin: 'pascal-plugin-catalog', laborIncluded: false, lines: [zeroQtyLine, finishWc] },
+      [
+        {
+          partId: 'est-prebound-1',
+          match: { nodeIds: ['wc-1'] },
+          product: {
+            sku: 'TOTO-PRE',
+            name: 'TOTO Prebound',
+            unitMaterialUsd: 640,
+            laborHoursPerUnit: 2,
+            laborRateUsd: 125,
+          },
+        },
+      ],
+    )
+    expect(preBoundFrag.laborIncluded).toBe(true)
+    expect(preBoundFrag.lines[0]?.partRef?.externalPartId).toBeUndefined()
+    expect(preBoundFrag.lines[1]?.partRef?.externalPartId).toBe('est-prebound-1')
+    const mergedPreBound = mergePascalBoms([preBoundFrag], {
+      generatedAt: '2026-12-05T12:00:00Z',
+      regionCostFactor: 1.5,
+      laborRateByTradeUsd: { fixtures: 200 },
+    })
+    expect(mergedPreBound.lines[0]?.cost.unitMaterialUsd).toBe(640)
+    expect(mergedPreBound.lines[0]?.cost.laborRateUsd).toBe(125)
+    expect(mergedPreBound.lines[0]?.cost.extendedLaborUsd).toBe(250)
+
+    // D3: Blank/whitespace string selectors fail closed instead of wildcard-matching via trade
+    const d3Doc = mergePascalBoms([{ plugin: 'pascal-plugin-plumbing', laborIncluded: true, lines: [allowWc] }], {
+      generatedAt: '2026-12-05T12:00:00Z',
+      injectedParts: [
+        { partId: 'bad-sku', match: { trade: 'plumbing', sku: '' }, product: { sku: 'X', name: 'X', unitMaterialUsd: 999 } },
+        { partId: 'bad-dedupe', match: { trade: 'plumbing', dedupeKey: '   ' }, product: { sku: 'X', name: 'X', unitMaterialUsd: 999 } },
+        { partId: 'bad-csi', match: { trade: 'plumbing', csiMasterFormat: '' }, product: { sku: 'X', name: 'X', unitMaterialUsd: 999 } },
+        { partId: 'bad-cat', match: { trade: 'plumbing', category: '  ' }, product: { sku: 'X', name: 'X', unitMaterialUsd: 999 } },
+        { partId: 'bad-nodes', match: { trade: 'plumbing', nodeIds: ['   '] }, product: { sku: 'X', name: 'X', unitMaterialUsd: 999 } },
+      ],
+    })
+    expect(d3Doc.lines[0]?.partRef?.externalPartId).toBeUndefined()
+    expect(d3Doc.lines[0]?.identity.sku).toBe('PLB-WC-ALLOW')
   })
 })

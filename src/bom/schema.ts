@@ -36,6 +36,8 @@ const DIAGNOSTIC_CODES = [
   'ALLOWANCE_SUPERSEDED',
   'UNMAPPED_CSI_FALLBACK',
   'LABOR_EXCLUDED_PLUGIN',
+  'EXTERNAL_PART_BOUND',
+  'PART_REMOVED_SUPERSEDED',
 ] as const
 const DIAGNOSTIC_CODE_SET = new Set<string>(DIAGNOSTIC_CODES)
 
@@ -262,6 +264,9 @@ export const PASCAL_BOM_JSON_SCHEMA = {
       required: ['canonicalPartId'],
       properties: {
         canonicalPartId: { type: 'string', minLength: 1 },
+        externalPartId: { type: 'string', minLength: 1 },
+        externalProductId: { type: 'string', minLength: 1 },
+        productSource: { type: 'string', minLength: 1 },
         ontologyConcept: { type: 'string' },
         revisionId: { type: 'string' },
         equivalentSkus: { type: 'array', items: { type: 'string' } },
@@ -350,6 +355,7 @@ export const PASCAL_BOM_JSON_SCHEMA = {
             dedupeKey: { type: 'string' },
             supersededByLineId: { type: 'string' },
             supersededReason: { type: 'string' },
+            supersededAt: { type: 'string', format: 'date-time' },
           },
         },
         temporal: { $ref: '#/$defs/BomTemporalMetadata' },
@@ -657,6 +663,9 @@ export function validatePascalBomDocument(
       if (!isStringArray(prov.nodeIds)) errors.push(`${label}.provenance.nodeIds must be a string[].`)
       if (!isStringArray(prov.levels)) errors.push(`${label}.provenance.levels must be a string[].`)
       if (!isStringArray(prov.rooms)) errors.push(`${label}.provenance.rooms must be a string[].`)
+      if (prov.supersededAt !== undefined && !isValidIsoTimestamp(prov.supersededAt)) {
+        errors.push(`${label}.provenance.supersededAt must be a valid ISO-8601 timestamp string.`)
+      }
     }
     if (l.temporal !== undefined) {
       if (!isPlainObject(l.temporal)) {
@@ -702,6 +711,15 @@ export function validatePascalBomDocument(
         const pr = l.partRef
         if (typeof pr.canonicalPartId !== 'string' || !pr.canonicalPartId) {
           errors.push(`${label}.partRef.canonicalPartId must be a non-empty string.`)
+        }
+        if (pr.externalPartId !== undefined && (typeof pr.externalPartId !== 'string' || !pr.externalPartId)) {
+          errors.push(`${label}.partRef.externalPartId must be a non-empty string.`)
+        }
+        if (pr.externalProductId !== undefined && (typeof pr.externalProductId !== 'string' || !pr.externalProductId)) {
+          errors.push(`${label}.partRef.externalProductId must be a non-empty string.`)
+        }
+        if (pr.productSource !== undefined && (typeof pr.productSource !== 'string' || !pr.productSource)) {
+          errors.push(`${label}.partRef.productSource must be a non-empty string.`)
         }
         if (pr.equivalentSkus !== undefined && !isStringArray(pr.equivalentSkus)) {
           errors.push(`${label}.partRef.equivalentSkus must be a string[].`)

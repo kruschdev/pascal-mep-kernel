@@ -14,6 +14,7 @@ export const BOM_LIFECYCLE_STATUSES = [
   'on-site',
   'installed',
   'inspected',
+  'superseded',
 ] as const
 
 export type BomLifecycleStatus = (typeof BOM_LIFECYCLE_STATUSES)[number]
@@ -54,13 +55,69 @@ export interface BomTemporalMetadata {
 }
 
 export interface BomPartReference {
-  /** Canonical cross-trade catalog part ID (e.g., `"part:224113:KOH-K3999-EL"`). */
+  /** Canonical cross-trade catalog part ID (e.g., `"part:224113:KOH-K3999-EL"`, or caller-owned `externalPartId`). */
   readonly canonicalPartId: string
+  /** Caller-owned part ID injected from an external estimate/procurement workflow (preserved verbatim, never minted by trades). */
+  readonly externalPartId?: string
+  /** Caller-owned chosen product ID (e.g., supplier/ERP/estimate product key). */
+  readonly externalProductId?: string
+  /** Origin system that supplied the injected part/product (e.g., `"estimate-workflow"`, `"3rd-party-erp"`). */
+  readonly productSource?: string
   /** Cross-trade ontology concept (e.g., `"concept:fixture:water-closet"`). */
   readonly ontologyConcept?: string
   /** Scene or price-book revision tag (e.g., `"rev-1"`). */
   readonly revisionId?: string
   readonly equivalentSkus?: readonly string[]
+}
+
+/**
+ * Chosen product metadata supplied by a caller / 3rd-party estimate workflow.
+ * When bound to a trade line, overrides plugin-generated product identity and unit pricing.
+ */
+export interface InjectedPartProduct {
+  readonly sku: string
+  readonly name: string
+  readonly manufacturer?: string
+  readonly series?: string
+  readonly nominalCallout?: string
+  readonly cadSlug?: string
+  readonly pascalSkuId?: string
+  readonly specUrl?: string
+  readonly unitMaterialUsd?: number
+  readonly laborHoursPerUnit?: number
+  readonly laborRateUsd?: number
+  readonly unitEquipmentUsd?: number
+  readonly leadTimeDays?: number
+  readonly externalProductId?: string
+  readonly productSource?: string
+}
+
+/**
+ * Caller-owned part specification injected into trade plugins / `mergePascalBoms()`.
+ * Preserves caller-assigned `partId` and chosen `product` instead of minting plugin-internal IDs.
+ */
+export interface CallerInjectedPart {
+  /** Caller-owned stable part ID (preserved verbatim as `partRef.externalPartId` & `partRef.canonicalPartId`). */
+  readonly partId: string
+  /** Optional chosen product from the caller's catalog or estimate workflow. */
+  readonly product?: InjectedPartProduct
+  /** Deterministic selectors matching this caller part to generated trade lines. */
+  readonly match?: {
+    readonly nodeIds?: readonly string[]
+    /** Opt-in to also match `provenance.linkedNodeIds` (default false — primary `nodeIds` only). */
+    readonly includeLinkedNodeIds?: boolean
+    readonly sku?: string
+    readonly dedupeKey?: string
+    readonly trade?: BomTradeId
+    readonly costScope?: BomCostScope
+    readonly category?: string
+    readonly csiMasterFormat?: string
+  }
+  /** Allow this caller part to bind to multiple matching lines (default false — strict 1:1 binding). */
+  readonly allowMultipleMatches?: boolean
+  readonly revisionId?: string
+  readonly validFrom?: string
+  readonly notes?: string
 }
 
 export const BOM_PLUGIN_IDS = [
@@ -204,6 +261,8 @@ export interface BomProvenance {
   /** Populated only on entries moved to `supersededLines`. */
   readonly supersededByLineId?: string
   readonly supersededReason?: string
+  /** ISO-8601 timestamp recorded when this line was superseded or removed. */
+  readonly supersededAt?: string
 }
 
 export interface PascalBomLine {
@@ -271,6 +330,8 @@ export interface BomDiagnostic {
     | 'ALLOWANCE_SUPERSEDED'
     | 'UNMAPPED_CSI_FALLBACK'
     | 'LABOR_EXCLUDED_PLUGIN'
+    | 'EXTERNAL_PART_BOUND'
+    | 'PART_REMOVED_SUPERSEDED'
   readonly plugin: BomPluginId
   readonly message: string
   readonly nodeIds?: readonly string[]
@@ -324,6 +385,16 @@ export interface MergeBomOptions {
   readonly codeEditions?: Readonly<Partial<Record<'irc' | 'ipc' | 'imc' | 'nec' | 'iecc', string>>>
   readonly climateZone?: string
   readonly disclaimer?: string
+  /** Caller-supplied part IDs & chosen products injected from an external estimate workflow. */
+  readonly injectedParts?: readonly CallerInjectedPart[]
+  /**
+   * Previous BOM snapshot to reconcile against. Removed parts are retained in `supersededLines`
+   * with `temporal.status = 'superseded'`, `temporal.validTo`, and `provenance.supersededAt`
+   * timestamps rather than being deleted.
+   */
+  readonly previousDocument?: Pick<PascalBomDocument, 'lines' | 'supersededLines'>
+  /** Explicit ISO-8601 timestamp applied to newly superseded/removed parts (defaults to `generatedAt`). */
+  readonly supersededAt?: string
   /** Assert `validatePascalBomDocument` on the merged output before returning (default: true). */
   readonly validate?: boolean
 }

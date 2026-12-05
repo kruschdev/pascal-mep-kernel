@@ -244,7 +244,9 @@
             "ZERO_UNIT_PRICE",
             "ALLOWANCE_SUPERSEDED",
             "UNMAPPED_CSI_FALLBACK",
-            "LABOR_EXCLUDED_PLUGIN"
+            "LABOR_EXCLUDED_PLUGIN",
+            "EXTERNAL_PART_BOUND",
+            "PART_REMOVED_SUPERSEDED"
           ]
         },
         "plugin": {
@@ -452,7 +454,8 @@
             "ordered",
             "on-site",
             "installed",
-            "inspected"
+            "inspected",
+            "superseded"
           ]
         },
         "validFrom": {
@@ -473,6 +476,18 @@
       ],
       "properties": {
         "canonicalPartId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "externalPartId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "externalProductId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "productSource": {
           "type": "string",
           "minLength": 1
         },
@@ -751,6 +766,10 @@
             },
             "supersededReason": {
               "type": "string"
+            },
+            "supersededAt": {
+              "type": "string",
+              "format": "date-time"
             }
           }
         },
