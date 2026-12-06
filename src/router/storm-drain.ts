@@ -342,13 +342,20 @@ function sanitizeVec3(v: Vec3): Vec3 {
 }
 
 export function compareStormPipeSizes(a: StormPipeNominalSize, b: StormPipeNominalSize): number {
-  return STORM_PIPE_SIZE_ORDER.indexOf(a) - STORM_PIPE_SIZE_ORDER.indexOf(b)
+  const idxA = STORM_PIPE_SIZE_ORDER.indexOf(a)
+  const idxB = STORM_PIPE_SIZE_ORDER.indexOf(b)
+  return (idxA >= 0 ? idxA : 0) - (idxB >= 0 ? idxB : 0)
 }
 
 export function largerStormPipeSize(
   a: StormPipeNominalSize,
   b: StormPipeNominalSize,
 ): StormPipeNominalSize {
+  const validA = STORM_PIPE_SIZE_ORDER.includes(a)
+  const validB = STORM_PIPE_SIZE_ORDER.includes(b)
+  if (!validA && !validB) return '4"'
+  if (!validA) return b
+  if (!validB) return a
   return compareStormPipeSizes(a, b) >= 0 ? a : b
 }
 
@@ -431,6 +438,7 @@ export function calculateManningGravityFlow(params: {
   const fullCapacityCfs =
     (1.486 / manningN) * areaSqFt * Math.pow(hydraulicRadiusFt, 2 / 3) * Math.sqrt(slopeRatio)
   const fullVelocityFps = areaSqFt > 0 ? fullCapacityCfs / areaSqFt : 0
+  const roundedVelocityFps = round2(fullVelocityFps)
 
   return {
     nominalSize: params.nominalSize,
@@ -440,10 +448,10 @@ export function calculateManningGravityFlow(params: {
     manningN,
     fullCapacityCfs: round4(fullCapacityCfs),
     fullCapacityGpm: round2(fullCapacityCfs * CFS_TO_GPM),
-    fullVelocityFps: round2(fullVelocityFps),
+    fullVelocityFps: roundedVelocityFps,
     velocityOk:
-      fullVelocityFps >= MIN_SELF_CLEANSING_VELOCITY_FPS &&
-      fullVelocityFps <= MAX_SCOURING_VELOCITY_FPS,
+      roundedVelocityFps >= MIN_SELF_CLEANSING_VELOCITY_FPS &&
+      roundedVelocityFps <= MAX_SCOURING_VELOCITY_FPS,
   }
 }
 
@@ -461,7 +469,8 @@ export function sizeStormDrainPipe(params: {
   readonly minSize?: StormPipeNominalSize
 }): StormDrainSizingResult {
   const material = params.material ?? 'hdpe-storm'
-  const minSize = params.minSize ?? '4"'
+  const minSize: StormPipeNominalSize =
+    params.minSize && STORM_PIPE_SIZE_ORDER.includes(params.minSize) ? params.minSize : '4"'
 
   let designFlowCfs = 0
   if (typeof params.flowCfs === 'number' && Number.isFinite(params.flowCfs) && params.flowCfs >= 0) {
@@ -572,9 +581,10 @@ export function evaluateStormStorageBalance(params: {
 
   const effectiveCapacityCuFt = totalStorageVolumeCuFt + totalInfiltrationVolumeCuFt
   const hasOutfall = params.structures.some((s) => s.kind === 'outfall')
-  const overflowCuFt = hasOutfall
+  const rawOverflowCuFt = hasOutfall
     ? 0
     : Math.max(0, totalRunoffVolumeCuFt - effectiveCapacityCuFt)
+  const roundedOverflowCuFt = round2(rawOverflowCuFt)
   const utilizationPct =
     effectiveCapacityCuFt > 1e-6
       ? round2((totalRunoffVolumeCuFt / effectiveCapacityCuFt) * 100)
@@ -591,8 +601,8 @@ export function evaluateStormStorageBalance(params: {
     totalInfiltrationVolumeCuFt: round2(totalInfiltrationVolumeCuFt),
     effectiveCapacityCuFt: round2(effectiveCapacityCuFt),
     utilizationPct,
-    sufficient: hasOutfall || totalRunoffVolumeCuFt <= effectiveCapacityCuFt + 1e-4,
-    overflowCuFt: round2(overflowCuFt),
+    sufficient: hasOutfall || roundedOverflowCuFt <= 0,
+    overflowCuFt: roundedOverflowCuFt,
   }
 }
 
@@ -717,8 +727,23 @@ function buildSlopedSitePath(
     pts.push([next[0], curY, next[1]])
   }
 
-  const arrivedInvertY = curY
+  let arrivedInvertY = curY
   let insufficientHead = false
+  const trySnapLastInvert = (snapY: number): boolean => {
+    if (pts.length < 2) return false
+    const prev = pts[pts.length - 2]!
+    const last = pts[pts.length - 1]!
+    const segHoriz = Math.hypot(last[0] - prev[0], last[2] - prev[2])
+    const segDrop = prev[1] - snapY
+    // Only snap the final sloped point when the last segment stays strictly downhill and <= 8% scouring slope
+    if (segHoriz > 1e-4 && segDrop >= -1e-6 && segDrop / segHoriz <= 0.08 + 1e-6) {
+      pts[pts.length - 1] = [last[0], snapY, last[2]]
+      curY = snapY
+      arrivedInvertY = snapY
+      return true
+    }
+    return false
+  }
   if (targetInvertY !== null && Number.isFinite(targetInvertY)) {
     if (targetInvertY > arrivedInvertY + 0.015) {
       // Fixed downstream invert is higher than upstream minus required minimum gravity fall!
@@ -729,6 +754,12 @@ function buildSlopedSitePath(
       const last = pts[pts.length - 1]!
       pts.push([last[0], targetInvertY, last[2]])
       curY = targetInvertY
+    } else if (targetInvertY <= arrivedInvertY) {
+      if (!trySnapLastInvert(targetInvertY)) {
+        const last = pts[pts.length - 1]!
+        pts.push([last[0], targetInvertY, last[2]])
+        curY = targetInvertY
+      }
     }
   } else if (
     maxTargetInvertY !== null &&
@@ -739,6 +770,16 @@ function buildSlopedSitePath(
     const last = pts[pts.length - 1]!
     pts.push([last[0], maxTargetInvertY, last[2]])
     curY = maxTargetInvertY
+  } else if (
+    maxTargetInvertY !== null &&
+    Number.isFinite(maxTargetInvertY) &&
+    maxTargetInvertY <= arrivedInvertY
+  ) {
+    if (!trySnapLastInvert(maxTargetInvertY)) {
+      const last = pts[pts.length - 1]!
+      pts.push([last[0], maxTargetInvertY, last[2]])
+      curY = maxTargetInvertY
+    }
   }
 
   return {
@@ -1037,18 +1078,20 @@ export function routeStormDrainRun(params: RouteStormDrainRunParams): StormDrain
       ? round3((Math.max(0, from[1] - chosen.built.pipeEndInvertY) / horizM) * 100)
       : round3(chosen.candSlopePct)
 
+  const realizedHydSlopePct =
+    horizM > 1e-4 && actualSlopePct > 1e-4 ? actualSlopePct : chosen.candSlopePct
   const finalHydraulics = sizeStormDrainPipe({
     flowCfs: params.flowCfs,
     drainageAreaSqft: params.drainageAreaSqft,
     rainfallInPerHr: params.rainfallInPerHr,
     runoffCoeff: params.runoffCoeff,
-    slopePct: Math.max(minRequiredSlopePct, chosen.candSlopePct),
+    slopePct: Math.max(minRequiredSlopePct, realizedHydSlopePct),
     material,
     minSize: nominalSize,
   })
   const manningAtNominal = calculateManningGravityFlow({
     nominalSize,
-    slopePct: Math.max(minRequiredSlopePct, chosen.candSlopePct),
+    slopePct: realizedHydSlopePct,
     material,
   })
   const hydraulics: StormDrainSizingResult = {
@@ -1174,9 +1217,27 @@ export function routeStormDrainNetwork(
     if (!spec) continue
     const pos = sanitizeVec3(s.position)
     const rimY = finiteOr(s.rimElevationY, pos[1])
-    const structDepth = Math.max(0.25, finiteOr(s.structureDepthM, spec.defaultStructureDepthM))
+    const minDepthByKind: Record<StormDrainStructureKind, number> = {
+      'catch-basin': 0.4,
+      'drop-inlet': 0.35,
+      drywell: 0.6,
+      'infiltration-chamber': 0.72,
+      outfall: 0.25,
+    }
+    const bottomClearanceByKind: Record<StormDrainStructureKind, number> = {
+      'catch-basin': 0.25,
+      'drop-inlet': 0.18,
+      drywell: 0.2,
+      'infiltration-chamber': 0.08,
+      outfall: 0.15,
+    }
+    const structDepth = Math.max(
+      minDepthByKind[s.kind],
+      finiteOr(s.structureDepthM, spec.defaultStructureDepthM),
+    )
     const sumpDepth = Math.max(0, finiteOr(s.sumpDepthM, spec.defaultSumpDepthM))
-    const defaultInvert = rimY - spec.defaultOutletDropBelowRimM
+    const maxDropInsideStruct = Math.max(0.15, structDepth - bottomClearanceByKind[s.kind])
+    const defaultInvert = rimY - Math.min(maxDropInsideStruct, spec.defaultOutletDropBelowRimM)
     const initialInvertY = finiteOr(s.invertElevationY, defaultInvert)
     const sumpBottomY = Math.min(initialInvertY - sumpDepth, rimY - structDepth)
     const areaSqft = Math.max(0, finiteOr(s.contributingAreaSqft, spec.isInlet ? 1200 : 0))
@@ -1202,7 +1263,7 @@ export function routeStormDrainNetwork(
 
   const normById = new Map(normStructs.map((n) => [n.raw.id, n]))
   const sinks = normStructs.filter((n) => n.spec.isTerminalSink)
-  const inlets = normStructs.filter((n) => n.spec.isInlet)
+  const inlets = normStructs.filter((n) => !n.spec.isTerminalSink)
 
   // 1. Resolve directed downstream parent edges (strict DAG with cycle protection)
   const downstreamOf = new Map<string, string | null>()
@@ -1215,6 +1276,41 @@ export function routeStormDrainNetwork(
       cur = downstreamOf.get(cur)
     }
     return false
+  }
+  const canChainToSink = (inletId: string, candidateId: string): boolean => {
+    // Walk existing downstream links from candidateId to its open tail (or terminal sink)
+    let cur: string | null | undefined = candidateId
+    const visited = new Set<string>([inletId])
+    let tailId: string | null = null
+    while (cur) {
+      if (visited.has(cur)) return false
+      visited.add(cur)
+      const node = normById.get(cur)
+      if (!node) return false
+      if (node.spec.isTerminalSink) return true
+      if (!downstreamOf.has(cur)) {
+        tailId = cur
+        break
+      }
+      const next = downstreamOf.get(cur)
+      if (!next) return false // explicitly disconnected dead-end
+      cur = next
+    }
+    if (!tailId) return false
+    const tail = normById.get(tailId)!
+    const tailHasFixedInvert =
+      typeof tail.raw.invertElevationY === 'number' && Number.isFinite(tail.raw.invertElevationY)
+    const minSlopeRatio = getStormPipeMinSlopePct(minPipeSize) / 100
+    return sinks.some((sk) => {
+      if (createsCycle(tailId, sk.raw.id) || createsCycle(inletId, sk.raw.id)) return false
+      const skHasFixedInvert =
+        typeof sk.raw.invertElevationY === 'number' && Number.isFinite(sk.raw.invertElevationY)
+      if (tailHasFixedInvert && skHasFixedInvert) {
+        const dTailToSk = Math.hypot(sk.pos[0] - tail.pos[0], sk.pos[2] - tail.pos[2])
+        if (sk.initialInvertY > tail.initialInvertY - dTailToSk * minSlopeRatio + 1e-4) return false
+      }
+      return true
+    })
   }
 
   // Pass A: Honor explicit `outletTargetId`
@@ -1255,6 +1351,8 @@ export function routeStormDrainNetwork(
     for (const other of inlets) {
       if (other.raw.id === inlet.raw.id) continue
       if (createsCycle(inlet.raw.id, other.raw.id)) continue
+      // Only chain into `other` if `other` (or its open Pass-A tail) can reach a cycle-free, gravity-feasible sink
+      if (!canChainToSink(inlet.raw.id, other.raw.id)) continue
       const dToOther = Math.hypot(other.pos[0] - inlet.pos[0], other.pos[2] - inlet.pos[2])
       const otherHasFixedInvert =
         typeof other.raw.invertElevationY === 'number' && Number.isFinite(other.raw.invertElevationY)
@@ -1347,7 +1445,7 @@ export function routeStormDrainNetwork(
     const src = normById.get(id)!
     const targetId = downstreamOf.get(id) ?? null
     if (!targetId) {
-      if (src.spec.isInlet) {
+      if (!src.spec.isTerminalSink) {
         disconnectedStructureIds.push(id)
         warnings.push(
           `Storm inlet ${src.raw.name ?? id} (${src.raw.kind}) has no downstream drywell, infiltration chamber, or outfall.`,
@@ -1369,7 +1467,7 @@ export function routeStormDrainNetwork(
 
     const startInvertY = invertOutById.get(id) ?? src.initialInvertY
     const dstHasFixedInvert = typeof dst.raw.invertElevationY === 'number' && Number.isFinite(dst.raw.invertElevationY)
-    const targetInvertY = dstHasFixedInvert ? dst.initialInvertY : dst.initialInvertY
+    const targetInvertY = dst.initialInvertY
 
     // Ignore structures & sibling storm runs sharing either endpoint junction so convergent pipes never false-clash at basins
     const ignoreNodeIds = new Set<string>([id, targetId])
@@ -1440,7 +1538,9 @@ export function routeStormDrainNetwork(
     invertInById.set(targetId, prevIn !== undefined ? Math.min(prevIn, arrivedIn) : arrivedIn)
 
     if (!dstHasFixedInvert) {
-      const nextOut = Math.min(invertOutById.get(targetId) ?? dst.initialInvertY, arrivedIn - junctionDropM)
+      const hasOutgoingPipe = Boolean(downstreamOf.get(targetId))
+      const drop = hasOutgoingPipe ? junctionDropM : 0
+      const nextOut = Math.min(invertOutById.get(targetId) ?? dst.initialInvertY, arrivedIn - drop)
       invertOutById.set(targetId, round4(nextOut))
     }
   }
@@ -1466,20 +1566,47 @@ export function routeStormDrainNetwork(
     }
   })
 
-  // Evaluate subsurface storage balance ONLY over structures that do NOT discharge to a municipal outfall
-  const terminatesAtOutfall = (startId: string): boolean => {
-    let cur: string | null | undefined = startId
+  // Build realized-downstream map from succeeded gravity runs so multi-hop dead-ends (cb_1 -> cb_2 -> null)
+  // and failed downstream links surface accurately in disconnectedStructureIds and storageBalance.
+  const realizedDownstream = new Map<string, string>()
+  for (const r of runs) {
+    if (r.ok) realizedDownstream.set(r.fromId, r.toId)
+  }
+  const resolveTerminalSinkKind = (startId: string): StormDrainStructureKind | null => {
+    let cur: string | undefined = startId
     const seen = new Set<string>()
     while (cur && !seen.has(cur)) {
       seen.add(cur)
       const node = normById.get(cur)
-      if (node?.raw.kind === 'outfall') return true
-      cur = downstreamOf.get(cur)
+      if (!node) return null
+      const next = realizedDownstream.get(cur)
+      if (!next) {
+        return node.spec.isTerminalSink ? node.raw.kind : null
+      }
+      cur = next
     }
-    return false
+    return null
   }
+
+  const disconnectedSet = new Set(disconnectedStructureIds)
+  for (const n of normStructs) {
+    if (n.spec.isTerminalSink) continue
+    if (resolveTerminalSinkKind(n.raw.id) === null && !disconnectedSet.has(n.raw.id)) {
+      disconnectedSet.add(n.raw.id)
+      disconnectedStructureIds.push(n.raw.id)
+      warnings.push(
+        `Storm inlet ${n.raw.name ?? n.raw.id} (${n.raw.kind}) does not reach a valid downstream drywell, infiltration chamber, or outfall.`,
+      )
+    }
+  }
+
+  // Evaluate subsurface storage balance ONLY over non-outfall terminal sinks and inlets reaching them
   const retainedStructures = normStructs
-    .filter((n) => !terminatesAtOutfall(n.raw.id))
+    .filter((n) => {
+      const terminalKind = resolveTerminalSinkKind(n.raw.id)
+      if (terminalKind === 'drywell' || terminalKind === 'infiltration-chamber') return true
+      return false
+    })
     .map((n) => ({
       ...n.raw,
       contributingAreaSqft: n.areaSqft,

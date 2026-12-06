@@ -10,6 +10,7 @@ import {
   calculateRationalRunoff,
   evaluateStormStorageBalance,
   getStormPipeMinSlopePct,
+  largerStormPipeSize,
   routeStormDrainNetwork,
   routeStormDrainRun,
   sizeStormDrainPipe,
@@ -390,6 +391,108 @@ describe('Civil Storm-Drain (SD) Gravity Routing & Hydraulics (`@kruschdev/pasca
     expect(dwRow).toBeDefined()
     expect(dwRow!.invertInY).not.toBeNull()
     expect(dwRow!.invertInY!).toBeLessThan(dwRow!.rimElevationY)
+  })
+
+  test('Round 3 Carbon audit regressions: invalid minSize normalization, rounding consistency, 15mm invert snap, Pass B dead-end guard, terminal sink invertOutY & disconnected outfall-only storage hygiene', () => {
+    // 1. Unknown minSize / largerStormPipeSize normalize safely to valid storm pipe sizes
+    expect(largerStormPipeSize('invalidA' as never, 'invalidB' as never)).toBe('4"')
+    expect(largerStormPipeSize('invalid' as never, '8"')).toBe('8"')
+    const badMin = sizeStormDrainPipe({ flowCfs: 0.1, minSize: 'invalid' as never })
+    expect(badMin.recommendedSize).toBe('4"')
+
+    // 2. Storage balance boundary: sufficient === false strictly aligns with rounded overflowCuFt > 0
+    const tinyDelta = evaluateStormStorageBalance({
+      structures: [
+        { id: 'cb_b', kind: 'catch-basin', position: [0, 0, 0], contributingAreaSqft: 1000.01, runoffCoeff: 1.0 },
+        { id: 'dw_b', kind: 'drywell', position: [5, 0, 0], storageVolumeCuFt: 100, infiltrationRateInPerHr: 0 },
+      ],
+      designRainfallIn: 1.2, // 1000.01 * (1.2 / 12) = 100.001 cu ft vs 100 cu ft -> round2(0.001) = 0
+      drawdownHours: 0,
+    })
+    expect(tinyDelta.overflowCuFt).toBe(0)
+    expect(tinyDelta.sufficient).toBe(true)
+
+    // 3. 15 mm dead-band downhill snap updates actualSlopePct/hydraulics, and short stub emits vertical drop instead of >8% scouring slope
+    const snapped = routeStormDrainRun({
+      from: [0, -1.0, 0],
+      to: [10, -1.112, 0], // natural fall at 1.04% = -1.104 m, target is -1.112 m (8 mm lower, within 15 mm)
+      fixTargetInvert: true,
+      nominalSize: '6"',
+      slopePct: 1.04,
+    })
+    expect(snapped.ok).toBe(true)
+    expect(snapped.endInvertY).toBeCloseTo(-1.112, 3)
+    expect(snapped.slopePct).toBeCloseTo(1.12, 2)
+    expect(snapped.hydraulics.designSlopePct).toBeCloseTo(1.12, 2)
+
+    const shortStub = routeStormDrainRun({
+      from: [0, -1.0, 0],
+      to: [0.1, -1.015, 0], // 14 mm gap over 0.1 m would be 15% if snapped -> must drop vertically instead
+      fixTargetInvert: true,
+      nominalSize: '6"',
+      slopePct: 1.04,
+    })
+    expect(shortStub.ok).toBe(true)
+    expect(shortStub.endInvertY).toBeCloseTo(-1.015, 3)
+    expect(shortStub.slopePct).toBeLessThan(2.0) // vertical drop used, NOT snapped to 15% scouring slope
+    expect(shortStub.hydraulics.velocityOk).toBe(true)
+
+    // 4. Pass B avoids chaining inletA into a dead-end inletB (cycle OR gravity-stranded fixed invert)
+    const noDeadEndChain = routeStormDrainNetwork({
+      structures: [
+        { id: 'cb_a', kind: 'catch-basin', position: [0, 0.2, 0], contributingAreaSqft: 800 },
+        { id: 'cb_b', kind: 'catch-basin', position: [4, 0.0, 0], contributingAreaSqft: 800 },
+        { id: 'dw_c', kind: 'drywell', position: [10, -0.2, 0], storageVolumeCuFt: 300, outletTargetId: 'cb_b' },
+      ],
+    })
+    const runFromA = noDeadEndChain.runs.find((r) => r.fromId === 'cb_a')
+    expect(runFromA).toBeDefined()
+    expect(runFromA!.toId).toBe('dw_c') // routed directly to reachable sink, NOT stranded into cb_b!
+
+    const noGravityTrap = routeStormDrainNetwork({
+      structures: [
+        { id: 'cb_hi', kind: 'catch-basin', position: [0, 1.0, 0], contributingAreaSqft: 800 },
+        { id: 'cb_lo', kind: 'catch-basin', position: [4, -1.0, 0], invertElevationY: -2.0, contributingAreaSqft: 800 },
+        { id: 'dw_mid', kind: 'drywell', position: [10, 0.0, 0], invertElevationY: -0.5, storageVolumeCuFt: 300 },
+      ],
+    })
+    const runFromHi = noGravityTrap.runs.find((r) => r.fromId === 'cb_hi')
+    expect(runFromHi).toBeDefined()
+    expect(runFromHi!.toId).toBe('dw_mid') // skips gravity-stranded cb_lo (-2.0 m < -0.5 m)
+
+    // 5. Terminal sink (downstreamId: null) keeps invertOutY === invertInY (no bogus junctionDropM subtraction)
+    const simpleNet = routeStormDrainNetwork({
+      structures: [
+        { id: 'cb_s', kind: 'catch-basin', position: [0, 0, 0], contributingAreaSqft: 1000 },
+        { id: 'dw_s', kind: 'drywell', position: [10, 0, 0], storageVolumeCuFt: 250 },
+      ],
+      junctionDropM: 0.05,
+    })
+    const dwSched = simpleNet.structureSchedule.find((s) => s.id === 'dw_s')!
+    expect(dwSched.downstreamId).toBeNull()
+    expect(dwSched.invertInY).not.toBeNull()
+    expect(dwSched.invertOutY).toBeCloseTo(dwSched.invertInY!, 3)
+
+    // 6. Disconnected multi-inlet dead-end chain on outfall-only site flags ALL stranded inlets & emits NO spurious storage deficit
+    const outfallWithChain = routeStormDrainNetwork({
+      structures: [
+        { id: 'out_1', kind: 'outfall', position: [0, 0, 0], outletTargetId: 'cb_2' },
+        { id: 'cb_1', kind: 'catch-basin', position: [6, 0, 0], contributingAreaSqft: 3000, outletTargetId: 'cb_2' },
+        { id: 'cb_2', kind: 'catch-basin', position: [12, -0.2, 0], contributingAreaSqft: 0 },
+      ],
+    })
+    expect(outfallWithChain.disconnectedStructureIds).toContain('cb_2')
+    expect(outfallWithChain.disconnectedStructureIds).toContain('cb_1')
+    expect(outfallWithChain.warnings.some((w) => w.includes('Subsurface storm storage deficit'))).toBe(false)
+
+    // 7. Shallow catch basin (structureDepthM: 0.5) clamps default invert to rim - 0.25 m (matching CAD & snap ports)
+    const shallowNet = routeStormDrainNetwork({
+      structures: [
+        { id: 'cb_sh', kind: 'catch-basin', position: [0, 0, 0], structureDepthM: 0.5, contributingAreaSqft: 600 },
+        { id: 'dw_sh', kind: 'drywell', position: [6, 0, 0], storageVolumeCuFt: 200 },
+      ],
+    })
+    expect(shallowNet.runs[0]!.startInvertY).toBeCloseTo(-0.25, 2)
   })
 })
 
