@@ -50,6 +50,18 @@ export const PLUMBING_PIPE_HALF_OD_M: Readonly<Record<string, number>> = {
   '6': 0.084,
 }
 
+/** Exact half outer-diameter (meters) lookup for civil storm-drain (`SD`) pipes (`4"`..`24"`). */
+export const STORM_PIPE_HALF_OD_M: Readonly<Record<string, number>> = {
+  '4': 0.057,
+  '6': 0.084,
+  '8': 0.1095,
+  '10': 0.1365,
+  '12': 0.162,
+  '15': 0.1945,
+  '18': 0.2375,
+  '24': 0.315,
+}
+
 /** Exact half outer-diameter (meters) lookup for nominal electrical conduit trade sizes (EMT/PVC/RMC). */
 export const ELECTRICAL_CONDUIT_HALF_OD_M: Readonly<Record<string, number>> = {
   '1/2': 0.011,
@@ -185,6 +197,10 @@ export function resolveMepRunExtents(run: SceneNodeLike): MepRunExtents {
     const rawSize = run.nominalSize ?? run.diameter
     const key = normalizeNominalInchKey(rawSize)
     if (key) {
+      if (run.system === 'storm-drain' && Object.hasOwn(STORM_PIPE_HALF_OD_M, key)) {
+        const sdHalf = STORM_PIPE_HALF_OD_M[key]!
+        return { halfXZ: sdHalf, halfY: sdHalf }
+      }
       const exact = Object.hasOwn(PLUMBING_PIPE_HALF_OD_M, key)
         ? PLUMBING_PIPE_HALF_OD_M[key]
         : undefined
@@ -834,6 +850,36 @@ export function getPlumbingEquipmentPrism(node: SceneNodeLike): OrientedPrismY |
       d = 0.32
       minY = y >= 0 ? Math.max(0, y - 0.12) : y - 0.12
       maxY = y + 0.45
+    } else if (eqKind === 'catch-basin') {
+      const structDepth = positiveFinite(node.structureDepthM) ?? 1.22
+      w = 0.61
+      d = 0.61
+      minY = y - structDepth
+      maxY = y + 0.03
+    } else if (eqKind === 'drop-inlet') {
+      const structDepth = positiveFinite(node.structureDepthM) ?? 0.91
+      w = 0.46
+      d = 0.46
+      minY = y - structDepth
+      maxY = y + 0.03
+    } else if (eqKind === 'drywell') {
+      const structDepth = positiveFinite(node.structureDepthM) ?? 1.83
+      w = 1.22
+      d = 1.22
+      minY = y - structDepth
+      maxY = y
+    } else if (eqKind === 'infiltration-chamber') {
+      const structDepth = positiveFinite(node.structureDepthM) ?? 0.76
+      w = 1.3
+      d = 2.13
+      minY = y - structDepth
+      maxY = y
+    } else if (eqKind === 'outfall') {
+      const structDepth = positiveFinite(node.structureDepthM) ?? 1.0
+      w = 0.6
+      d = 0.6
+      minY = y - structDepth
+      maxY = y + 0.05
     }
   }
 

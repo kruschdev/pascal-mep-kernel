@@ -78,6 +78,9 @@ export const UNIFORMAT_TITLES: Readonly<Record<string, string>> = {
   G2030: 'Pedestrian Paving & Hardscape',
   G2040: 'Site Development & Fencing',
   G2050: 'Landscaping & Grading',
+  G3010: 'Site Water Supply',
+  G3020: 'Site Sanitary Sewer',
+  G3030: 'Storm Sewer & Site Drainage',
   Z1000: 'General & Unclassified',
 }
 
@@ -136,6 +139,9 @@ export function inferUniFormatFromCsi(csiMasterFormat: string, trade?: BomTradeI
   if (sec === '32 13' || sec === '32 14') return 'G2030'
   if (sec === '32 31') return 'G2040'
   if (div === '32') return 'G2040'
+  if (sec === '33 11' || sec === '33 12' || sec === '33 14') return 'G3010'
+  if (sec === '33 31' || sec === '33 32' || sec === '33 34' || sec === '33 36') return 'G3020'
+  if (sec.startsWith('33 4') || (sec === '33 05' && (!trade || trade === 'plumbing'))) return 'G3030'
   if (div === '31') return 'A1020'
 
   if (div === '03') return 'A1010'
