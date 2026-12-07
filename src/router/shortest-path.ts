@@ -22,6 +22,8 @@
  * Pure framework-free TypeScript (`INV-MEP-01`): zero React, Three.js, `@pascal-app/*`, Next, Zod, or `node:*`.
  */
 
+import { pathClearOfCeilingJoists, pathClearOfVaultedCeilings } from '../framing/guards'
+import type { CeilingJoistPlaneEnvelope, VaultedCeilingVolumeSpec } from '../framing/types'
 import {
   type BuildingAnatomy,
   type CanonicalWall,
@@ -261,8 +263,12 @@ type SegmentEvalContext = {
   readonly roofShell: LevelRoofShell
   readonly footprint: LevelFootprintModel
   readonly fpPointOpts: FootprintPointOptions | undefined
+  readonly halfXZ: number
   readonly halfY: number
   readonly roofClearanceM: number
+  readonly vaultedCeilings?: readonly VaultedCeilingVolumeSpec[]
+  readonly joistPlanes?: readonly CeilingJoistPlaneEnvelope[]
+  readonly vaultedPolygons?: readonly (readonly (readonly [number, number])[])[]
   readonly mode: RoutingPhysicsMode
   readonly minHorizY: number | undefined
   readonly tieInY: number
@@ -375,7 +381,10 @@ function evaluatePolyline(
     }
   }
 
-  const roofOk = ctx.roofShell.isPathClearOfRoof(points, ctx.halfY, ctx.roofClearanceM)
+  const roofOk =
+    ctx.roofShell.isPathClearOfRoof(points, ctx.halfY, ctx.roofClearanceM) &&
+    pathClearOfVaultedCeilings(points, ctx.vaultedCeilings, ctx.halfY) &&
+    pathClearOfCeilingJoists(points, ctx.joistPlanes, ctx.halfY, ctx.halfXZ, ctx.vaultedPolygons)
 
   return {
     points,
@@ -1965,6 +1974,8 @@ export function routeInLegalCavities(params: RouteInLegalCavitiesParams): Cavity
       : undefined
 
   const encounteredObstacleIds = new Set<string>()
+  const effectiveVaultedCeilings = request.vaultedCeilings ?? graph.vaultedCeilings
+  const effectiveJoistPlanes = request.joistPlanes ?? graph.joistPlanes
   const ctx: SegmentEvalContext = {
     occupancy,
     clashParams,
@@ -1973,8 +1984,12 @@ export function routeInLegalCavities(params: RouteInLegalCavitiesParams): Cavity
     roofShell,
     footprint,
     fpPointOpts,
+    halfXZ,
     halfY,
     roofClearanceM,
+    vaultedCeilings: effectiveVaultedCeilings,
+    joistPlanes: effectiveJoistPlanes,
+    vaultedPolygons: effectiveVaultedCeilings?.map((v) => v.polygon),
     mode: request.mode,
     minHorizY,
     tieInY: to[1],

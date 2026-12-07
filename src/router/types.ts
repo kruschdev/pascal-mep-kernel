@@ -3,6 +3,10 @@
  * Shared contract between `cavity-graph.ts` (cavity compiler) and `shortest-path.ts` (constrained solver).
  */
 
+import type {
+  CeilingJoistPlaneEnvelope,
+  VaultedCeilingVolumeSpec,
+} from '../framing/types'
 import type { TradeId, Vec2, Vec3 } from '../types'
 
 export type CavityBand =
@@ -73,6 +77,10 @@ export type CompileCavityGraphOptions = {
   readonly outdoorPolygons?: readonly (readonly Vec2[])[]
   /** Explicit interior room polygons. */
   readonly interiorPolygons?: readonly (readonly Vec2[])[]
+  /** Vaulted ceiling interior volumes excluded from overhead-plenum and attic layers. */
+  readonly vaultedCeilings?: readonly VaultedCeilingVolumeSpec[]
+  /** Horizontal ceiling-joist deck planes excluded from overhead-plenum and attic horizontal edges/vertices. */
+  readonly joistPlanes?: readonly CeilingJoistPlaneEnvelope[]
 }
 
 export type LegalCavityGraph = {
@@ -91,6 +99,8 @@ export type LegalCavityGraph = {
   readonly minBaseWeight?: number
   readonly outdoorPolygons?: readonly (readonly Vec2[])[]
   readonly interiorPolygons?: readonly (readonly Vec2[])[]
+  readonly vaultedCeilings?: readonly VaultedCeilingVolumeSpec[]
+  readonly joistPlanes?: readonly CeilingJoistPlaneEnvelope[]
 }
 
 export type CavityRouteRequest = {
@@ -113,6 +123,8 @@ export type CavityRouteRequest = {
   readonly ignoreObstacleNodeIds?: ReadonlySet<string>
   readonly outdoorPolygons?: readonly (readonly Vec2[])[]
   readonly interiorPolygons?: readonly (readonly Vec2[])[]
+  readonly vaultedCeilings?: readonly VaultedCeilingVolumeSpec[]
+  readonly joistPlanes?: readonly CeilingJoistPlaneEnvelope[]
 }
 
 export type CavityRouteResult = {

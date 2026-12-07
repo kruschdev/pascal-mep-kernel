@@ -17,6 +17,7 @@ const entries = [
   'src/index.ts',
   'src/types.ts',
   'src/anatomy/index.ts',
+  'src/framing/index.ts',
   'src/router/index.ts',
   'src/rules/index.ts',
   'src/bom/index.ts',

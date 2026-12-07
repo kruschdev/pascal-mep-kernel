@@ -23,6 +23,11 @@
  * Pure framework-free TypeScript (`INV-MEP-01`): zero React, Three.js, `@pascal-app/*`, Next, Zod, or `node:*`.
  */
 
+import {
+  isPointInVaultedCeilingVolume,
+  pathClearOfCeilingJoists,
+  pathClearOfVaultedCeilings,
+} from '../framing/guards'
 import type {
   BuildingAnatomy,
   CanonicalWall,
@@ -400,6 +405,29 @@ export function compileLegalCavityGraph(
   }
   const frozenOutdoorPolygons = sanitizeOverridePolygons(opts.outdoorPolygons)
   const frozenInteriorPolygons = sanitizeOverridePolygons(opts.interiorPolygons)
+  const vaultedCeilings =
+    opts.vaultedCeilings && opts.vaultedCeilings.length > 0
+      ? Object.freeze([...opts.vaultedCeilings])
+      : undefined
+  const joistPlanes =
+    opts.joistPlanes && opts.joistPlanes.length > 0
+      ? Object.freeze([...opts.joistPlanes])
+      : undefined
+  const vaultedPolygons = vaultedCeilings?.map((v) => v.polygon)
+
+  const isPointInCeilingJoistPlane = (x: number, y: number, z: number): boolean => {
+    if (!joistPlanes || joistPlanes.length === 0) return false
+    return !pathClearOfCeilingJoists(
+      [
+        [x - 0.015, y, z],
+        [x + 0.015, y, z],
+      ],
+      joistPlanes,
+      halfY,
+      halfXZ,
+      vaultedPolygons,
+    )
+  }
   const fpPointOpts: FootprintPointOptions = {
     precedence: 'room-first',
     wallToleranceM: FOOTPRINT_STRICT_WALL_TOL_M,
@@ -952,12 +980,22 @@ export function compileLegalCavityGraph(
             (p) => layerY + halfY >= p.yMin - 1e-6 && layerY - halfY <= p.yMax + 1e-6,
           )
     const hasLayerOpenings = layerOpeningPrisms.length > 0
+    const checkFramingEnvelopes = band === 'overhead-plenum' || band === 'attic'
 
     const isPointLegal = (x: number, z: number): boolean => {
       if (!isFootprintStrictPointInside(x, z)) return false
       if (checkRoof && !isRoofPointClear(x, layerY, z)) return false
       if (hasLayerOpenings && pointIntersectsAnyOpening(x, layerY, z, layerOpeningPrisms, openingPad)) {
         return false
+      }
+      if (checkFramingEnvelopes) {
+        if (
+          vaultedCeilings &&
+          vaultedCeilings.some((v) => isPointInVaultedCeilingVolume(x, layerY, z, v, halfY))
+        ) {
+          return false
+        }
+        if (isPointInCeilingJoistPlane(x, layerY, z)) return false
       }
       return true
     }
@@ -967,6 +1005,11 @@ export function compileLegalCavityGraph(
       if (checkRoof && !isRoofSegmentClear(a, b)) return false
       if (hasLayerOpenings && segmentIntersectsAnyOpening(a, b, layerOpeningPrisms, openingPad)) {
         return false
+      }
+      if (checkFramingEnvelopes) {
+        const seg = [a, b] as const
+        if (!pathClearOfVaultedCeilings(seg, vaultedCeilings, halfY)) return false
+        if (!pathClearOfCeilingJoists(seg, joistPlanes, halfY, halfXZ, vaultedPolygons)) return false
       }
       return true
     }
@@ -984,6 +1027,15 @@ export function compileLegalCavityGraph(
         const z = gridZ[iz]!
         if (hasLayerOpenings && pointIntersectsAnyOpening(x, layerY, z, layerOpeningPrisms, openingPad)) {
           continue
+        }
+        if (checkFramingEnvelopes) {
+          if (
+            vaultedCeilings &&
+            vaultedCeilings.some((v) => isPointInVaultedCeilingVolume(x, layerY, z, v, halfY))
+          ) {
+            continue
+          }
+          if (isPointInCeilingJoistPlane(x, layerY, z)) continue
         }
         const defaultMaxClearY = layerY < 0 ? floor3(-halfY) : round3(levelH)
         const maxClearY =
@@ -1014,7 +1066,10 @@ export function compileLegalCavityGraph(
               !checkRoof ||
               isRoofSegmentClear(pa, vertices[vid]!.pos)) &&
             (!hasLayerOpenings ||
-              !segmentIntersectsAnyOpening(pa, vertices[vid]!.pos, layerOpeningPrisms, openingPad))
+              !segmentIntersectsAnyOpening(pa, vertices[vid]!.pos, layerOpeningPrisms, openingPad)) &&
+            (!checkFramingEnvelopes ||
+              (pathClearOfVaultedCeilings([pa, vertices[vid]!.pos], vaultedCeilings, halfY) &&
+                pathClearOfCeilingJoists([pa, vertices[vid]!.pos], joistPlanes, halfY, halfXZ, vaultedPolygons)))
           ) {
             addUndirectedEdge(uid, vid, {
               isWallEdge: false,
@@ -1033,7 +1088,10 @@ export function compileLegalCavityGraph(
               !checkRoof ||
               isRoofSegmentClear(pa, vertices[vid]!.pos)) &&
             (!hasLayerOpenings ||
-              !segmentIntersectsAnyOpening(pa, vertices[vid]!.pos, layerOpeningPrisms, openingPad))
+              !segmentIntersectsAnyOpening(pa, vertices[vid]!.pos, layerOpeningPrisms, openingPad)) &&
+            (!checkFramingEnvelopes ||
+              (pathClearOfVaultedCeilings([pa, vertices[vid]!.pos], vaultedCeilings, halfY) &&
+                pathClearOfCeilingJoists([pa, vertices[vid]!.pos], joistPlanes, halfY, halfXZ, vaultedPolygons)))
           ) {
             addUndirectedEdge(uid, vid, {
               isWallEdge: false,
@@ -1053,6 +1111,13 @@ export function compileLegalCavityGraph(
             const pb = vertices[vid]!.pos
             if (!isFootprintLayerSegInside(pa, pb)) continue
             if (hasLayerOpenings && segmentIntersectsAnyOpening(pa, pb, layerOpeningPrisms, openingPad)) {
+              continue
+            }
+            if (
+              checkFramingEnvelopes &&
+              (!pathClearOfVaultedCeilings([pa, pb], vaultedCeilings, halfY) ||
+                !pathClearOfCeilingJoists([pa, pb], joistPlanes, halfY, halfXZ, vaultedPolygons))
+            ) {
               continue
             }
             if (
@@ -1538,6 +1603,8 @@ export function compileLegalCavityGraph(
     minBaseWeight,
     ...(frozenOutdoorPolygons !== undefined ? { outdoorPolygons: frozenOutdoorPolygons } : {}),
     ...(frozenInteriorPolygons !== undefined ? { interiorPolygons: frozenInteriorPolygons } : {}),
+    ...(vaultedCeilings !== undefined ? { vaultedCeilings } : {}),
+    ...(joistPlanes !== undefined ? { joistPlanes } : {}),
   }
 }
 

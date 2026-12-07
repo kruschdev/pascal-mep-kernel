@@ -32,6 +32,11 @@
       "import": "./dist/anatomy/index.js",
       "default": "./dist/anatomy/index.js"
     },
+    "./framing": {
+      "types": "./dist/framing/index.d.ts",
+      "import": "./dist/framing/index.js",
+      "default": "./dist/framing/index.js"
+    },
     "./router": {
       "types": "./dist/router/index.d.ts",
       "import": "./dist/router/index.js",

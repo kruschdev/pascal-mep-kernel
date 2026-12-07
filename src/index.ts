@@ -6,6 +6,7 @@
 
 export * from './types'
 export * from './anatomy/index'
+export * from './framing/index'
 export * from './router/index'
 export * from './rules/index'
 export * from './bom/index'
