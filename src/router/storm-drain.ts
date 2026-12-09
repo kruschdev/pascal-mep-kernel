@@ -250,6 +250,8 @@ export type StormDrainSizingResult = {
   readonly fullVelocityFps: number
   readonly fillRatio: number
   readonly velocityOk: boolean
+  readonly capacityOk: boolean
+  readonly ok: boolean
   readonly codeRef: string
 }
 
@@ -499,6 +501,7 @@ export function sizeStormDrainPipe(params: {
     slopePct: params.slopePct ?? getStormPipeMinSlopePct(chosenSize),
     material,
   })
+  let capacityOk = false
 
   for (const candidate of STORM_PIPE_SIZE_ORDER) {
     if (compareStormPipeSizes(candidate, minSize) < 0) continue
@@ -516,6 +519,7 @@ export function sizeStormDrainPipe(params: {
     if (designFlowCfs <= manning.fullCapacityCfs * 0.85) {
       chosenSize = candidate
       chosenFlow = manning
+      capacityOk = true
       break
     }
     chosenSize = candidate
@@ -538,6 +542,8 @@ export function sizeStormDrainPipe(params: {
     fullVelocityFps: chosenFlow.fullVelocityFps,
     fillRatio,
     velocityOk: chosenFlow.velocityOk,
+    capacityOk,
+    ok: capacityOk && chosenFlow.velocityOk,
     codeRef: 'IPC 1106.3 / Civil Manning SD',
   }
 }
